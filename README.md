@@ -1,27 +1,52 @@
-# Likebook Ares Note K78W — Pure Linux, 85 Hz E-Ink Monitor, Wacom Tablet & Xenakis UPIC Synth
+# Native Linux OS (Alpine ARM64) for Boyue Likebook Ares Note K78 / K78W
 
-A **Pure Linux** (Alpine ARM64 + native KOReader) environment for the **Boyue Likebook Ares Note K78 / K78W** (`Rockchip RK3368`, 7.8" 1872×1404 E-Ink + 4096-level Wacom EMR stylus + Wolfson WM8904 48 kHz DAC) — **no Android userspace, no Google services**, booted non-destructively from microSD or a persistent Linux rootfs.
+**This is not a KOReader mod or Android skin — it is a complete, bare-metal Linux operating system (Alpine Linux 3.20 ARM64) that replaces Android on the Boyue Likebook Ares Note K78 / K78W (`Rockchip RK3368`).**
 
-Beyond ultra-fast reading and note-taking, it turns the K78W into:
-1. An **85 Hz Mini-Cintiq / 2nd E-Ink Linux Monitor** (native Wayland/PipeWire ScreenCast + sub-1.2 ms x86_64 encoder + simultaneous 120 Hz Wacom stylus return over USB RNDIS).
-2. A **Native Linux Wacom Graphics Tablet + Trackpad + E-Ink ExpressKeys** (`uinput`, 4096-level pressure, tilt, hover — zero firewall configuration).
-3. An **85 Hz Infinite Whiteboard** with palm/finger panning and clean **vector SVG export**.
-4. A **Standalone Real-Time Polyphonic Xenakis UPIC / GENDYN Graphic Synthesizer** (`k78_upic_engine.c` in freestanding AArch64 `-nostdlib`), played directly by drawing sound arcs with the Wacom stylus & contactless hover Theremin on E-Ink.
-5. A standalone **Boyue `.note` → PDF `/Ink` converter** for stock Android users.
+There is **zero Android userspace, zero ART/Dalvik JVM, zero SurfaceFlinger, and zero Boyue/Google services**. The device boots a real, lightweight Alpine ARM64 Linux system directly onto the hardware (non-destructively from microSD via Rockchip `LBA 64`, or persistently on eMMC via Stage-2 `switch_root` with automatic USB RNDIS + SSH rescue fallback).
+
+**KOReader is simply one native Linux application** (and convenient full-screen launcher) running on top of this Linux OS — right alongside Dropbear SSH, USB RNDIS networking, Syncthing, direct `/dev/ebc` E-Ink rendering, raw `/dev/input` Wacom EMR, ALSA 48 kHz audio, and your own freestanding C / AArch64 / Python programs.
 
 > **Disclaimer**: Independent hardware preservation and interoperability project for user-owned equipment. This repository contains **zero Boyue/Rockchip proprietary firmware binaries, kernel images, Wi-Fi blobs, prebuilt binaries, or SSH keys**. Users extract stock partitions (`boot.img`, `parameter.img`, `wbf.img`, `resource.img`, `recovery.img`, and Wi-Fi firmware) from their own device.
 
 ---
 
-## Highlights & Capabilities
+## Why Native Linux (Not a Modded KOReader on Android)
+
+| Layer | Stock Android / Android KOReader | Native Alpine Linux (`likebook-k78-linux`) |
+|---|---|---|
+| **Operating System** | Android + ART/Dalvik JVM + Boyue/Google services | **Pure Alpine Linux 3.20 ARM64** — zero Android userspace, full POSIX shell, Dropbear SSH, Syncthing, freestanding C/NEON |
+| **Boot & Risk** | Stock eMMC only | **Non-destructive microSD boot (`LBA 64`)** leaving Android 100% untouched on eMMC, or persistent eMMC `switch_root` with **automatic USB RNDIS + SSH rescue** |
+| **E-Ink Display** | Android SurfaceFlinger / JNI overhead | **Direct `/dev/ebc` ioctls (`0x7000..0x7008`)** + AArch64 NEON 8→5-bit converter (`~2 ms`) + hardware **85 Hz A2-Waterfall** mode |
+| **Hardware Access** | Sandboxed Android APIs | Raw `/dev/input` **Wacom EMR** (4096 pressure, tilt, hover, eraser), direct dual cold/warm PWM frontlight, raw **ALSA Wolfson WM8904** 48 kHz DAC, USB RNDIS gadget (`192.168.7.2`) |
+| **Power & Sleep** | Android wakelocks & background drain | **Real kernel `suspend-to-RAM`** (`echo mem > /sys/power/state`) cleanly powering down Wi-Fi SDIO and USB OTG |
+| **UI & Extensibility** | Tied to Android apps | **KOReader is optional**: run native KOReader ARM64 as your reading/app shell, SSH in over USB/Wi-Fi, or run any custom `/dev/ebc` Linux binary directly |
+
+---
+
+## What Native Linux Unlocks on the K78W
+
+Because the K78W runs a real ARM64 Linux kernel + userspace with direct `/dev/ebc` 85 Hz E-Ink, Wacom EMR, USB RNDIS, and ALSA access, it becomes far more than an e-reader:
+
+1. **A Bare-Metal ARM64 Linux Handheld (`RK3368`, 8× Cortex-A53, 2 GB RAM):** Full Alpine Linux environment with Dropbear SSH (`192.168.7.2` over USB RNDIS or Wi-Fi), Syncthing, freestanding `-nostdlib` AArch64 binaries, and reverse-engineered `/dev/ebc` 85 Hz graphics.
+2. **Native Linux KOReader (Optional Default Shell):** Hardware-accelerated `/dev/ebc` framebuffer driver, 85 Hz A2-Waterfall pen responsiveness, dual cold/warm frontlight control, and true suspend-to-RAM.
+3. **K78-SCREEN — 85 Hz Mini-Cintiq / 2nd E-Ink Linux Monitor:** Native Wayland/PipeWire ScreenCast + sub-1.2 ms `x86_64` Bayer/Text/HQ XOR-delta encoder + simultaneous 120 Hz Wacom stylus return over USB RNDIS (`< 1 ms`) or Wi-Fi.
+4. **K78-TABLET — Native Linux Wacom Graphics Tablet + Trackpad + E-Ink ExpressKeys (`uinput`):** Freestanding 5 KB AArch64 daemon streaming 4096-level pressure, tilt X/Y, hover, eraser, trackpad, and customizable E-Ink ExpressKeys over outbound USB TCP (zero firewall rules).
+5. **K78-BOARD — 85 Hz Infinite Vector Whiteboard:** Wacom pen draws (pressure + calligraphic tilt, shapes, eraser), finger pans cleanly with zero accidental marks, exports cropped **vector SVG**.
+6. **K78-UPIC — Standalone Polyphonic Xenakis UPIC / GENDYN Graphic Synthesizer:** Freestanding AArch64 `-nostdlib` ALSA audio engine driving the Wolfson WM8904 48 kHz DAC directly — draw sound arcs and waveforms with the Wacom stylus, play the contactless hover Theremin on E-Ink, and export 48 kHz WAV.
+7. **Stock Android Companion — Boyue `.note` → PDF `/Ink` Converter:** Standalone Python tool for users still on stock Android (no root required).
+
+---
+
+## Architecture & Component Overview
 
 | Component | Stack | What It Does |
 |---|---|---|
-| **Pure Linux OS** | Alpine 3.20 ARM64 + stock Linux 4.4.103 kernel + glibc runtime for KOReader | Boots without Android via non-destructive Rockchip SDCard Boot (`LBA 64`) or Stage-2 `switch_root` with automatic USB RNDIS + Dropbear SSH rescue fallback. |
-| **Native `/dev/ebc` Driver** | LuaJIT FFI + AArch64 NEON (`k78_ebc_neon.c`) | Reverse-engineered `rk_epd` ioctls (`0x7000..0x7008`), ~2 ms full-screen 8-bit → 5-bit EBC conversion, hardware **85 Hz A2-Waterfall** mode, dual cold/warm PWM frontlight, real suspend-to-RAM. |
-| **K78-SCREEN (85 Hz Monitor)** | Wayland Portal/PipeWire/GStreamer + `k78_enc_x64.c` (< 1.2 ms) + `k78_stream_neon.c` | Bayer 4×4 85 Hz / Crisp Text 85 Hz / Auto-HQ 16-gray + XOR-delta PackBits RLE over TCP `19781` (USB RNDIS `< 1 ms` or Wi-Fi), with live Wacom stylus input back to the host. |
+| **Native Alpine Linux OS** | Alpine 3.20 ARM64 + stock Linux `4.4.103` kernel + minimal Debian `glibc` runtime | Boots with zero Android userspace via non-destructive Rockchip SDCard Boot (`LBA 64`) or Stage-2 `switch_root`, with automatic USB RNDIS (`192.168.7.2`) + Dropbear SSH rescue fallback. |
+| **Direct `/dev/ebc` 85 Hz Driver** | Reverse-engineered `rk_epd` ioctls (`0x7000..0x7008`) + AArch64 NEON (`k78_ebc_neon.c`) | ~2 ms full-screen 8-bit → 5-bit even EBC conversion, hardware **85 Hz A2-Waterfall** mode, dual cold/warm PWM frontlight, real `suspend-to-RAM`. |
+| **Native KOReader Frontend** | `koreader/ffi/` + `frontend/device/likebook/` + `k78tools.koplugin` | Runs official ARM64 KOReader natively on `/dev/ebc` (no Android wrapper) with a quick toolbar for E-Ink refresh mode, frontlight, Wi-Fi, Syncthing, native apps, and sleep. |
+| **K78-SCREEN (85 Hz Monitor)** | Wayland Portal/PipeWire/GStreamer + `k78_enc_x64.c` (< 1.2 ms) + `k78_stream_neon.c` | Bayer 4×4 85 Hz / Crisp Text 85 Hz / Auto-HQ 16-gray + XOR-delta PackBits RLE over TCP `19781` (USB RNDIS or Wi-Fi) with live Wacom stylus return to the host. |
 | **K78-TABLET (`uinput`)** | Freestanding AArch64 `k78_tablet_sender.c` (~5 KB) + `k78_tablet_host.py` | Exposes 3 virtual Linux devices: Wacom Tablet (4096 pressure, tilt X/Y, hover, eraser), relative Trackpad, and E-Ink ExpressKeys. Outbound USB TCP `19782` (zero firewall rules) + optional Wi-Fi UDP `19780`. |
-| **K78-BOARD** | `07_tableau_blanc.lua` | 85 Hz infinite canvas: Wacom pen draws (pressure + calligraphic tilt, shapes, eraser), finger pans cleanly with zero accidental marks, exports cropped vector SVG. |
+| **K78-BOARD** | `07_tableau_blanc.lua` | 85 Hz infinite canvas: Wacom pen draws, finger pans cleanly with zero accidental marks, exports cropped vector SVG. |
 | **K78-UPIC** | Freestanding AArch64 `k78_upic_engine.c` (`-nostdlib`, ALSA WM8904 48 kHz) + `03_xenakis_upic.lua` | Real-time graphic synthesizer inspired by Iannis Xenakis's UPIC: draw frequency arcs & waveforms with Wacom 4096-level pressure, contactless hover Theremin, stochastic GENDYN, spatial echo, and 48 kHz WAV export. |
 | **Boyue `.note` Converter** | Pure Python + PyMuPDF (`tools/boyue_notes/`) | Decodes Boyue's proprietary LEB128 `.note` format (stock Android, no root) into standard PDF `/Ink` annotations readable by Okular, Zotero, Acrobat, etc. |
 
@@ -31,7 +56,13 @@ Beyond ultra-fast reading and note-taking, it turns the K78W into:
 
 ```text
 ├── Makefile                    # Cross-compiles all 6 freestanding AArch64 targets + x86_64 host encoder
-├── src/
+├── build/                      # Native Linux OS builders (Stage-1, Stage-2 switch_root, Alpine rootfs, SD boot)
+│   ├── build_boot_linux.py     # Stage-1 Alpine initramfs + Rockchip SHA-1 signed boot_linux.img
+│   ├── build_boot_linux_stage2.py # Stage-2 switch_root image with automatic USB/SSH rescue fallback
+│   ├── build_rootfs.py         # Persistent Alpine ARM64 + glibc + KOReader + Syncthing rootfs builder
+│   ├── write_sd_boot.sh        # Non-destructive Rockchip SDCard Boot writer (LBA 64 magic + verify)
+│   └── k78-usb-reset           # Clean dwc_otg USB RNDIS gadget + dnsmasq reset helper
+├── src/                        # Freestanding AArch64 (-nostdlib) device daemons/NEON libs & host encoder
 │   ├── k78_ebc_banner.c        # Freestanding AArch64 /dev/ebc boot/rescue splash banner
 │   ├── k78_ebc_neon.c          # AArch64 NEON 8-bit -> 5-bit even EBC converter (libk78ebc.so)
 │   ├── k78_enc_x64.c           # x86_64 <1.2 ms E-Ink Bayer/Text/HQ + XOR-delta PackBits encoder
@@ -39,21 +70,15 @@ Beyond ultra-fast reading and note-taking, it turns the K78W into:
 │   ├── k78_tablet_sender.c     # 120 Hz freestanding Wacom/Trackpad/ExpressKeys TCP streamer
 │   ├── k78_upic_engine.c       # Freestanding AArch64 polyphonic Xenakis UPIC/GENDYN audio engine
 │   └── rk_reboot.c             # Rockchip reboot-reason helper (loader/recovery/poweroff)
-├── koreader/
+├── host/                       # Linux desktop companion daemons (Wayland E-Ink monitor & uinput tablet)
+│   ├── k78_display_host.py     # Linux Wayland/PipeWire 2nd E-Ink monitor streamer (TCP 19781)
+│   ├── k78_tablet_host.py      # Linux uinput Wacom/Trackpad/ExpressKeys receiver (TCP 19782 / UDP 19780)
+│   └── k78-tablet-host.service # Example systemd --user service
+├── koreader/                   # Optional native Linux KOReader shell, /dev/ebc FFI driver & built-in apps
 │   ├── ffi/                    # Reverse-engineered /dev/ebc FFI definitions & 85 Hz framebuffer
 │   ├── frontend/device/likebook/ # Native KOReader K78W device & dual-frontlight powerd drivers
 │   ├── plugins/k78tools.koplugin/ # Quick toolbar: E-Ink mode, frontlight, Wi-Fi, Syncthing, Apps, Sleep
 │   └── apps/                   # 03_xenakis_upic, 05_tablette_pc, 06_ecran_eink, 07_tableau_blanc
-├── build/
-│   ├── build_boot_linux.py     # Stage-1 Alpine initramfs + Rockchip SHA-1 signed boot_linux.img
-│   ├── build_boot_linux_stage2.py # Stage-2 switch_root image with automatic USB/SSH rescue fallback
-│   ├── build_rootfs.py         # Persistent Alpine + Debian glibc + KOReader + Syncthing rootfs builder
-│   ├── write_sd_boot.sh        # Non-destructive Rockchip SDCard Boot writer (LBA 64 magic + verify)
-│   └── k78-usb-reset           # Clean dwc_otg USB RNDIS gadget + dnsmasq reset helper
-├── host/
-│   ├── k78_display_host.py     # Linux Wayland/PipeWire 2nd E-Ink monitor streamer (TCP 19781)
-│   ├── k78_tablet_host.py      # Linux uinput Wacom/Trackpad/ExpressKeys receiver (TCP 19782 / UDP 19780)
-│   └── k78-tablet-host.service # Example systemd --user service
 ├── tools/boyue_notes/          # Standalone Boyue stock .note -> PDF /Ink converter
 └── docs/
     ├── 01-hardware-and-ebc.md  # RK3368 hardware map, /dev/ebc ioctls, 85 Hz Waterfall & deadlock modes
@@ -130,7 +155,7 @@ Select a monitor, window, or **New Virtual Output** (KDE Plasma Wayland) in the 
 
 ## Stock Android Tool: Boyue `.note` → PDF `/Ink`
 
-Even without installing Pure Linux, you can convert Boyue's proprietary `.note` files into standard PDF `/Ink` annotations:
+Even without installing Native Linux, you can convert Boyue's proprietary `.note` files into standard PDF `/Ink` annotations:
 
 ```bash
 pip install pymupdf
