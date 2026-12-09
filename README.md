@@ -169,6 +169,19 @@ See [`docs/03-boyue-note-format.md`](docs/03-boyue-note-format.md) for the rever
 
 ---
 
+## Compatibility with Other Boyue Likebook (`RK3368`) Models
+
+Only the **Likebook Ares Note (K78 / K78W)** has been hardware-verified so far, **do not flash eMMC on another model blindly**. However, because the Stage-1 microSD boot (`LBA 64`) is non-destructive and builds from your own device's stock partitions, this project is a direct starting point for the entire **Rockchip RK3368** Likebook family sharing the same `1872×1404` E-Ink panel and `/dev/ebc` kernel driver:
+
+* **Likebook Muses (`T78D`)** — closest hardware twin (`RK3368`, 7.8" `1872×1404`, Wacom EMR, `/dev/ebc`).
+* **Likebook Mars (`T80D`)** — same `RK3368` + 7.8" `1872×1404` + `/dev/ebc` (no Wacom EMR digitizer).
+* **Likebook Mimas (`T103`) & Alita (`T103D`)** — same `RK3368` + Wacom EMR + 10.3" `1872×1404` panel + `/dev/ebc` (requires adjusting Wacom/touch axis limits, DPI, physical buttons, and Wi-Fi chip ID in `device.lua`).
+* **Newer Rockchip e-readers (`RK3566` / `RK3326`, e.g., Likebook P78/P10, Meebook P78 Pro / M7):** the Alpine ARM64 userspace and native apps (`K78-SCREEN`, `K78-TABLET`, `K78-UPIC`, Tailscale, `tmux`) are portable, but require adapting the `boot.img` format and kernel `4.19`/`5.10` EBC/DRM interface.
+
+Own one of these models and want to test non-destructive microSD boot or contribute a device profile? Feel free to open an Issue or PR!
+
+---
+
 ## Safety Notes
 
 - Always take a full eMMC partition backup before touching eMMC partitions.
