@@ -317,6 +317,10 @@ def main() -> None:
                     add_dir(entries, p, m.mode or 0o755)
                 elif m.issym():
                     add_symlink(entries, p, m.linkname)
+                elif m.islnk():
+                    lp = norm_path(m.linkname)
+                    if lp in entries:
+                        entries[p] = entries[lp]
                 elif m.isfile():
                     f = tf.extractfile(m)
                     assert f is not None
@@ -348,7 +352,7 @@ def main() -> None:
     add_symlink(entries, "vendor/etc/firmware", "/lib/firmware")
 
     # 6. Unlock root account (default password "k78" — change on device!) + optional SSH authorized_keys
-    pw_hash = subprocess.check_output(["openssl", "passwd", "-6", "k78"], text=True).strip()
+    pw_hash = subprocess.check_output(["openssl", "passwd", "-6", "-salt", "k78linux", "k78"], text=True).strip()
     shadow_lines = entries["etc/shadow"][1].decode("utf-8").splitlines()
     new_shadow = []
     for line in shadow_lines:

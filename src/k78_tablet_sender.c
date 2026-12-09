@@ -1,5 +1,5 @@
 // k78_tablet_sender.c — Ultra-low-latency 120Hz Wacom EMR + Trackpad + ExpressKeys server
-// for Likebook Ares Note K78W -> Linux host k78_tablet_host.py.
+// for Likebook Ares Note K78W -> Linux k78_tablet_host.py.
 // Listens on TCP 0.0.0.0:19782 (Linux USB host connects outbound -> zero firewall config!)
 // and local UDP 127.0.0.1:19783 (Trackpad / ExpressKeys / live config from KOReader Lua apps).
 // Freestanding AArch64 (-nostdlib -static): ~5 KB, <0.3 ms latency over USB RNDIS.
@@ -141,8 +141,13 @@ static int send_framed(long cli_fd, const uint8_t *pkt, int len) {
     for (int i = 0; i < len; i++) buf[1 + i] = pkt[i];
     int total = 1 + len;
     int off = 0;
+    int spins = 0;
     while (off < total) {
         long w = sc6(SYS_sendto, cli_fd, (long)(buf + off), (long)(total - off), MSG_NOSIGNAL, 0, 0);
+        if (w == -11) { // -EAGAIN on transient congestion: drop single frame if unstarted, else short retry
+            if (off == 0 || ++spins > 64) return (off == 0) ? 0 : -1;
+            continue;
+        }
         if (w <= 0) return -1;
         off += (int)w;
     }
@@ -196,6 +201,9 @@ void main_entry(long *sp) {
     }
 
     long cli_fd = -1;
+    struct sockaddr_in wifi_sa;
+    zero_mem(&wifi_sa, sizeof(wifi_sa));
+    int wifi_en = 0;
     int rx = 0, ry = 0, press = 0, dist = 0, tx = 0, ty = 0;
     int in_range = 0, touch = 0, rubber = 0, btn1 = 0, btn2 = 0;
     int active_out = 0;
@@ -224,7 +232,7 @@ void main_entry(long *sp) {
             }
         }
 
-        // Detect host disconnect cleanly
+        // Detect Linux disconnect cleanly
         if (cli_fd >= 0 && (pfds[3].revents & (POLLIN | POLLHUP | POLLERR))) {
             uint8_t tmp[16];
             long nr = sc3(SYS_read, cli_fd, (long)tmp, (long)sizeof(tmp));
@@ -244,24 +252,42 @@ void main_entry(long *sp) {
                 if (nr <= 0) break;
                 if (nr >= 2 && ubuf[0] == 0x4B) {
                     if (ubuf[1] == 4) {
-                        // Status PING -> reply KPONG if host connected, else KWAIT
+                        // Status PING -> reply KPONG if Linux connected, else KWAIT
                         const char *rep = (cli_fd >= 0) ? "KPONG" : "KWAIT";
                         sc6(SYS_sendto, udp_fd, (long)rep, 5, 0, (long)&from, (long)flen);
                     } else if (ubuf[1] == 5 && nr >= 4) {
                         // Live config update: ['K', 5, wacom_en, orient]
                         wacom_en = ubuf[2] ? 1 : 0;
                         orient = (int)ubuf[3];
-                        if (!wacom_en && active_out && cli_fd >= 0) {
+                        if (!wacom_en && active_out) {
                             uint8_t lift[15];
                             zero_mem(lift, 15);
                             lift[0] = 0x4B; lift[1] = 1;
-                            if (send_framed(cli_fd, lift, 15) < 0) {
-                                sc1(SYS_close, cli_fd); cli_fd = -1;
+                            if (cli_fd >= 0) {
+                                if (send_framed(cli_fd, lift, 15) < 0) {
+                                    sc1(SYS_close, cli_fd); cli_fd = -1;
+                                }
+                            } else if (wifi_en && udp_fd >= 0) {
+                                sc6(SYS_sendto, udp_fd, (long)lift, 15, 0, (long)&wifi_sa, (long)sizeof(wifi_sa));
                             }
                             active_out = 0;
                         }
+                    } else if (ubuf[1] == 6 && nr >= 8) {
+                        // Optional Wi-Fi UDP target for Wacom packets: ['K', 6, ip0, ip1, ip2, ip3, port_lo, port_hi]
+                        uint32_t ip_net = (uint32_t)ubuf[2] | ((uint32_t)ubuf[3] << 8)
+                                        | ((uint32_t)ubuf[4] << 16) | ((uint32_t)ubuf[5] << 24);
+                        uint16_t wport = (uint16_t)ubuf[6] | ((uint16_t)ubuf[7] << 8);
+                        if (ip_net != 0 && wport != 0) {
+                            zero_mem(&wifi_sa, sizeof(wifi_sa));
+                            wifi_sa.sin_family = AF_INET;
+                            wifi_sa.sin_port = bswap16(wport);
+                            wifi_sa.sin_addr = ip_net;
+                            wifi_en = 1;
+                        } else {
+                            wifi_en = 0;
+                        }
                     } else if (cli_fd >= 0) {
-                        // Forward MOUSE (2) or KEY (3) directly to Linux host
+                        // Forward MOUSE (2) or KEY (3) directly to Linux
                         if (send_framed(cli_fd, ubuf, (int)nr) < 0) {
                             sc1(SYS_close, cli_fd);
                             cli_fd = -1;
@@ -295,8 +321,12 @@ void main_entry(long *sp) {
                         else if (c == 330) { touch = v ? 1 : 0; if (!v) press = 0; }
                         else if (c == 331) btn1 = v ? 1 : 0;
                         else if (c == 332) btn2 = v ? 1 : 0;
+                    } else if (t == 0 && c == 3) {
+                        // SYN_DROPPED: clear contact state so a pen lift is never missed
+                        touch = 0; press = 0;
                     } else if (t == 0 && c == 0) {
-                        if (!wacom_en || cli_fd < 0) continue;
+                        int has_dst = (cli_fd >= 0) || (wifi_en && udp_fd >= 0);
+                        if (!wacom_en || !has_dst) continue;
                         int in_pad = in_range && (ry >= pad_ymin);
                         if (!in_pad && !active_out) continue;
 
@@ -348,10 +378,14 @@ void main_entry(long *sp) {
                         pkt[11] = itx & 0xff;       pkt[12] = (itx >> 8) & 0xff;
                         pkt[13] = ity & 0xff;       pkt[14] = (ity >> 8) & 0xff;
 
-                        if (send_framed(cli_fd, pkt, 15) < 0) {
-                            sc1(SYS_close, cli_fd);
-                            cli_fd = -1;
-                            active_out = 0;
+                        if (cli_fd >= 0) {
+                            if (send_framed(cli_fd, pkt, 15) < 0) {
+                                sc1(SYS_close, cli_fd);
+                                cli_fd = -1;
+                                active_out = 0;
+                            }
+                        } else if (wifi_en && udp_fd >= 0) {
+                            sc6(SYS_sendto, udp_fd, (long)pkt, 15, 0, (long)&wifi_sa, (long)sizeof(wifi_sa));
                         }
                     }
                 }

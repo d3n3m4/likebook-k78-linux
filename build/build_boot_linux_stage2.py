@@ -171,6 +171,10 @@ def main() -> None:
                     continue
                 if m.isdir(): add_dir(entries, p, m.mode or 0o755)
                 elif m.issym(): add_symlink(entries, p, m.linkname)
+                elif m.islnk():
+                    lp = norm_path(m.linkname)
+                    if lp in entries:
+                        entries[p] = entries[lp]
                 elif m.isfile():
                     f = tf.extractfile(m); assert f is not None
                     add_file(entries, p, f.read(), m.mode or 0o644)
@@ -181,7 +185,7 @@ def main() -> None:
     add_file(entries, "sbin/rk_reboot", (BIN_DIR / "rk_reboot").read_bytes(), 0o755)
     add_file(entries, "bin/k78_ebc_banner", (BIN_DIR / "k78_ebc_banner").read_bytes(), 0o755)
 
-    pw_hash = subprocess.check_output(["openssl", "passwd", "-6", "k78"], text=True).strip()
+    pw_hash = subprocess.check_output(["openssl", "passwd", "-6", "-salt", "k78linux", "k78"], text=True).strip()
     new_shadow = [f"root:{pw_hash}:19000:0:99999:7:::" if l.startswith("root:") else l
                   for l in entries["etc/shadow"][1].decode().splitlines()]
     add_file(entries, "etc/shadow", ("\n".join(new_shadow) + "\n").encode(), 0o600)

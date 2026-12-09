@@ -19,17 +19,23 @@ if [ ! -b "$DEV" ]; then
 fi
 TRAN="$(lsblk -ndo TRAN "$DEV" 2>/dev/null || true)"
 RM="$(lsblk -ndo RM "$DEV" 2>/dev/null || true)"
-if [ "$TRAN" != "usb" ] && [ "$RM" != "1" ]; then
-    echo "ERROR: $DEV does not look like a removable USB SD card (TRAN=$TRAN RM=$RM)" >&2
+if [ "$RM" != "1" ]; then
+    echo "ERROR: $DEV is not marked removable (TRAN=$TRAN RM=$RM) — refusing to touch fixed disk!" >&2
+    exit 1
+fi
+if lsblk -no MOUNTPOINT "$DEV" 2>/dev/null | grep -Eq '^(/|/boot|/home)$'; then
+    echo "ERROR: $DEV backs a system mountpoint — aborting!" >&2
     exit 1
 fi
 
 echo "=== Target SD card ==="
 lsblk -o NAME,SIZE,TYPE,TRAN,RM,MODEL,MOUNTPOINT "$DEV"
 
-# Unmount any mounted partitions
+# Unmount any mounted partitions cleanly
 for p in "${DEV}"?*; do
-    [ -b "$p" ] && umount "$p" 2>/dev/null || true
+    if [ -b "$p" ] && findmnt -rn -S "$p" >/dev/null 2>&1; then
+        umount "$p"
+    fi
 done
 
 # 1. Create MBR with Partition 1 (FAT32 LBA) starting at sector 393216 (0x60000 = 192 MiB)
@@ -45,7 +51,15 @@ sleep 1
 #      offset 0x268 = 1          (SDCard Boot -> boots PARM + boot from SD card!)
 echo "=== Writing Rockchip SDCard Boot magic at LBA 64 ==="
 MAGIC_BIN="$(mktemp)"
-trap 'rm -f "$MAGIC_BIN"' EXIT
+MNT=""
+cleanup() {
+    if [ -n "$MNT" ] && mountpoint -q "$MNT" 2>/dev/null; then
+        umount "$MNT" 2>/dev/null || true
+    fi
+    [ -n "$MNT" ] && rmdir "$MNT" 2>/dev/null || true
+    rm -f "$MAGIC_BIN"
+}
+trap cleanup EXIT
 python3 - "$MAGIC_BIN" <<'PY'
 import struct, sys
 buf = bytearray(2048)
@@ -87,7 +101,8 @@ rmdir "$MNT"
 echo "=== Verifying written LBA 64, 0x2000 (PARM), and 0x24000 (boot_linux.img) ==="
 sync
 BOOT_SECTORS=$(( $(stat -c%s "$LP/boot_linux.img") / 512 ))
+PARM_SECTORS=$(( ($(stat -c%s "$BK/parameter.img") + 511) / 512 ))
 cmp -s "$MAGIC_BIN" <(dd if="$DEV" bs=512 skip=64 count=4 status=none)
-cmp -s "$BK/parameter.img" <(dd if="$DEV" bs=512 skip=$((0x2000)) count=64 status=none)
+cmp -s -n "$(stat -c%s "$BK/parameter.img")" "$BK/parameter.img" <(dd if="$DEV" bs=512 skip=$((0x2000)) count="$PARM_SECTORS" status=none)
 cmp -s "$LP/boot_linux.img" <(dd if="$DEV" bs=512 skip=$((0x24000)) count="$BOOT_SECTORS" status=none)
 echo "=== SUCCESS: SDCard Boot microSD verified 100% bit-for-bit! ==="

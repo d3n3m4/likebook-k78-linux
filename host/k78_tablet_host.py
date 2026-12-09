@@ -14,6 +14,7 @@ Two clean transports:
   - Optional UDP listener on 0.0.0.0:19780 (for Wi-Fi mode if 19780/udp is allowed).
 """
 
+import argparse
 import fcntl
 import os
 import signal
@@ -80,6 +81,7 @@ MOD_MAP = [
 ]
 
 ALL_KEYS = list(range(1, 128)) + [113, 114, 115, 164]
+VALID_KEYS = frozenset(ALL_KEYS)
 
 ABS_MAX_X = 15818
 ABS_MAX_Y = 11864
@@ -176,11 +178,27 @@ class InputInjector:
         self.pen_btn1 = False
         self.pen_btn2 = False
         self.mouse_btns = 0
+        self.held_keys = set()
         self.last_pen_ts = 0.0
 
     def lift_pen(self):
         with self.lock:
             self._lift_pen_locked()
+
+    def release_all(self):
+        with self.lock:
+            self._lift_pen_locked()
+            if self.mouse_btns:
+                for bit, btn in ((1, BTN_LEFT), (2, BTN_RIGHT), (4, BTN_MIDDLE)):
+                    if self.mouse_btns & bit:
+                        self.mouse.emit(EV_KEY, btn, 0)
+                self.mouse_btns = 0
+                self.mouse.syn()
+            if self.held_keys:
+                for k in list(self.held_keys):
+                    self.kbd.emit(EV_KEY, k, 0)
+                self.held_keys.clear()
+                self.kbd.syn()
 
     def _lift_pen_locked(self):
         if not self.pen_in_range:
@@ -260,6 +278,8 @@ class InputInjector:
 
             elif ptype == 3 and len(data) >= 6:
                 _, _, mods, kcode, action = struct.unpack("<BBBHB", data[:6])
+                if kcode not in VALID_KEYS:
+                    return
                 if action == 2:
                     for bit, mk in MOD_MAP:
                         if mods & bit: self.kbd.emit(EV_KEY, mk, 1)
@@ -268,17 +288,26 @@ class InputInjector:
                     time.sleep(0.012)
                     self.kbd.emit(EV_KEY, kcode, 0)
                     for bit, mk in reversed(MOD_MAP):
-                        if mods & bit: self.kbd.emit(EV_KEY, mk, 0)
+                        if mods & bit:
+                            self.kbd.emit(EV_KEY, mk, 0)
+                            self.held_keys.discard(mk)
+                    self.held_keys.discard(kcode)
                     self.kbd.syn()
                 else:
                     if action == 1:
                         for bit, mk in MOD_MAP:
-                            if mods & bit: self.kbd.emit(EV_KEY, mk, 1)
+                            if mods & bit:
+                                self.kbd.emit(EV_KEY, mk, 1)
+                                self.held_keys.add(mk)
                         self.kbd.emit(EV_KEY, kcode, 1)
+                        self.held_keys.add(kcode)
                     else:
                         self.kbd.emit(EV_KEY, kcode, 0)
+                        self.held_keys.discard(kcode)
                         for bit, mk in reversed(MOD_MAP):
-                            if mods & bit: self.kbd.emit(EV_KEY, mk, 0)
+                            if mods & bit:
+                                self.kbd.emit(EV_KEY, mk, 0)
+                                self.held_keys.discard(mk)
                     self.kbd.syn()
 
     def close(self):
@@ -309,19 +338,19 @@ def recv_exact(sock: socket.socket, n: int):
     return bytes(buf)
 
 
-def usb_tcp_client_loop(inj: InputInjector, stop_ev: threading.Event):
-    """Outbound TCP client to Likebook USB 192.168.7.2:19782 (zero inbound firewall ports!)."""
+def tcp_client_loop(inj: InputInjector, stop_ev: threading.Event, host: str):
+    """Outbound TCP client to Likebook 192.168.7.2:19782 or --host <IP> (zero inbound firewall ports!)."""
     while not stop_ev.is_set():
-        if not has_usb_subnet():
+        if host == USB_HOST and not has_usb_subnet():
             stop_ev.wait(0.8)
             continue
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.settimeout(0.5)
+        s.settimeout(0.6)
         try:
-            s.connect((USB_HOST, USB_TCP_PORT))
+            s.connect((host, USB_TCP_PORT))
             s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             s.settimeout(1.0)
-            print(f"Connected to Likebook USB tablet {USB_HOST}:{USB_TCP_PORT}", flush=True)
+            print(f"Connected to Likebook tablet {host}:{USB_TCP_PORT}", flush=True)
             while not stop_ev.is_set():
                 try:
                     hdr = recv_exact(s, 1)
@@ -344,11 +373,17 @@ def usb_tcp_client_loop(inj: InputInjector, stop_ev: threading.Event):
                 s.close()
             except OSError:
                 pass
-            inj.lift_pen()
+            inj.release_all()
         stop_ev.wait(0.4)
 
 
 def main():
+    ap = argparse.ArgumentParser(description="Likebook K78W uinput Wacom Tablet / Trackpad / ExpressKeys host")
+    ap.add_argument("--host", default=USB_HOST, help="Likebook IP for outbound TCP 19782 (default USB: 192.168.7.2)")
+    ap.add_argument("--wifi-udp", action="store_true", help="Also listen on UDP 19780 (disabled by default on shared networks)")
+    ap.add_argument("--bind", default="0.0.0.0", help="UDP bind address when --wifi-udp is enabled")
+    args = ap.parse_args()
+
     inj = InputInjector()
     stop_ev = threading.Event()
 
@@ -357,19 +392,25 @@ def main():
     signal.signal(signal.SIGINT, on_sig)
     signal.signal(signal.SIGTERM, on_sig)
 
-    t_usb = threading.Thread(target=usb_tcp_client_loop, args=(inj, stop_ev), daemon=True)
+    t_usb = threading.Thread(target=tcp_client_loop, args=(inj, stop_ev, args.host), daemon=True)
     t_usb.start()
 
-    # Optional UDP listener for Wi-Fi users (if 19780/udp is allowed in firewall)
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind(("0.0.0.0", UDP_PORT))
-    sock.settimeout(0.5)
-
-    print(f"k78_tablet_host ready: USB auto-connect {USB_HOST}:{USB_TCP_PORT} + optional UDP :{UDP_PORT}", flush=True)
+    sock = None
+    if args.wifi_udp:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((args.bind, UDP_PORT))
+        sock.settimeout(0.5)
+        print(f"k78_tablet_host ready: TCP -> {args.host}:{USB_TCP_PORT} + Wi-Fi UDP {args.bind}:{UDP_PORT}", flush=True)
+    else:
+        print(f"k78_tablet_host ready: outbound TCP -> {args.host}:{USB_TCP_PORT} (UDP disabled; pass --wifi-udp to enable)", flush=True)
 
     try:
         while not stop_ev.is_set():
+            if sock is None:
+                stop_ev.wait(0.5)
+                inj.watchdog()
+                continue
             try:
                 data, addr = sock.recvfrom(128)
             except socket.timeout:
@@ -381,8 +422,10 @@ def main():
                 inj.handle_packet(data)
     finally:
         stop_ev.set()
-        sock.close()
+        if sock is not None:
+            sock.close()
         t_usb.join(timeout=1.5)
+        inj.release_all()
         inj.close()
         print("k78_tablet_host stopped cleanly.", flush=True)
 

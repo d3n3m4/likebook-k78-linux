@@ -1,5 +1,5 @@
 --[[
-K78-SCREEN — Mode Mini-Cintiq / 2e Écran E-Ink 85 Hz pour Linux (KDE Plasma / Wayland)
+K78-SCREEN — Mode Mini-Cintiq / 2e Écran E-Ink 85 Hz pour Linux (KDE Plasma Wayland)
 Reçoit un flux vidéo temps réel K78S sur TCP 19781 (USB RNDIS <1ms ou Wi-Fi),
 décode via libk78stream.so (PackBits RLE + Delta-XOR + LUT 64-bit) directement dans
 /dev/ebc en 85 Hz A2-Waterfall ou HQ 16-Gris, avec retour stylet Wacom 4096 simultané !
@@ -128,7 +128,7 @@ function K78Screen:init()
         ToggleHUD = { { "Back" }, doc = "Ouvrir HUD / Quitter" },
     }
 
-    -- Swallow Wacom events while streaming (k78_tablet_sender streams raw 120Hz to Linux host!)
+    -- Swallow Wacom events while streaming (k78_tablet_sender streams raw 120Hz to Linux!)
     -- and allow tapping HUD buttons with the stylus cleanly.
     self._prev_stylus_cb = Device.input.stylus_callback
     Device.input:registerStylusCallback(function(inp, slot)
@@ -336,6 +336,7 @@ function K78Screen:onStylusSlot(slot)
         self._btn_down = false
         return true
     end
+    if Device.translateStylusXY then x, y = Device:translateStylusXY(x, y) end
     if self.connected and not self.hud_open then
         if self:inMenuCorner(x, y) and not self._btn_down then
             self._btn_down = true
@@ -574,9 +575,10 @@ function K78Screen:paintTo(bb, ox, oy)
     end
 end
 
-function K78Screen:onClose()
-    if self.closed then return true end
+function K78Screen:_cleanup()
+    if self.closed then return end
     self.closed = true
+    UIManager:unschedule(self._tick_fn)
     self:sendCmd("Q", 0)
     self:stopPenSender()
     if self.cli then pcall(self.cli.close, self.cli); self.cli = nil end
@@ -587,6 +589,19 @@ function K78Screen:onClose()
     elseif Screen._setWaterfall then
         Screen:_setWaterfall(false)
     end
+end
+
+function K78Screen:onSuspend()
+    self:dropClient()
+end
+
+function K78Screen:onCloseWidget()
+    self:_cleanup()
+end
+
+function K78Screen:onClose()
+    if self.closed then return true end
+    self:_cleanup()
     UIManager:close(self)
     UIManager:setDirty("all", "full")
     return true

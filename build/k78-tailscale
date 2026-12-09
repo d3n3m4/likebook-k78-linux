@@ -1,0 +1,95 @@
+#!/bin/sh
+# Gestion de Tailscale sur Likebook K78W (userspace-networking par défaut :
+# fonctionne sur tout noyau Rockchip 4.4 sans module TUN ni iptables).
+set -eu
+
+TS_DIR=/data/tailscale
+TS_STATE="$TS_DIR/tailscaled.state"
+TS_RUN=/run/tailscale
+TS_SOCK="$TS_RUN/tailscaled.sock"
+PIDFILE=/run/tailscaled.pid
+TS_BIN=/usr/local/bin/tailscale
+TSD_BIN=/usr/local/bin/tailscaled
+TUN_MODE="${K78_TS_TUN:-userspace-networking}"
+
+mkdir -p "$TS_DIR" "$TS_RUN" /etc/k78
+
+ts_cmd() {
+    "$TS_BIN" --socket="$TS_SOCK" "$@"
+}
+
+is_running() {
+    [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null
+}
+
+case "${1:-status}" in
+    start)
+        if is_running; then
+            echo "tailscaled already running (pid $(cat "$PIDFILE"))"
+            exit 0
+        fi
+        rm -f "$TS_SOCK"
+        if [ "$TUN_MODE" = "userspace-networking" ]; then
+            "$TSD_BIN" \
+                --state="$TS_STATE" \
+                --socket="$TS_SOCK" \
+                --tun=userspace-networking \
+                --socks5-server=127.0.0.1:1055 \
+                --outbound-http-proxy-listen=127.0.0.1:1056 \
+                >>/tmp/tailscaled.log 2>&1 &
+        else
+            "$TSD_BIN" \
+                --state="$TS_STATE" \
+                --socket="$TS_SOCK" \
+                --tun="$TUN_MODE" \
+                >>/tmp/tailscaled.log 2>&1 &
+        fi
+        echo $! > "$PIDFILE"
+        i=0
+        while [ "$i" -lt 25 ] && [ ! -S "$TS_SOCK" ]; do
+            sleep 0.2
+            i=$((i + 1))
+        done
+        echo "tailscaled started (pid $(cat "$PIDFILE"), mode=$TUN_MODE)"
+        ;;
+    stop)
+        [ -f "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null || killall tailscaled 2>/dev/null || true
+        rm -f "$PIDFILE" "$TS_SOCK"
+        echo "tailscaled stopped"
+        ;;
+    restart)
+        "$0" stop
+        sleep 1
+        "$0" start
+        ;;
+    enable)
+        touch /etc/k78/tailscale.enabled
+        "$0" start
+        ;;
+    disable)
+        rm -f /etc/k78/tailscale.enabled
+        "$0" stop
+        ;;
+    up)
+        is_running || "$0" start
+        shift
+        exec "$TS_BIN" --socket="$TS_SOCK" up --hostname=likebook-k78w --accept-dns=false "$@"
+        ;;
+    ip)
+        is_running || exit 1
+        ts_cmd ip -4 2>/dev/null | head -n 1
+        ;;
+    nc)
+        shift
+        exec "$TS_BIN" --socket="$TS_SOCK" nc "$@"
+        ;;
+    status|*)
+        if is_running; then
+            echo "tailscaled running (pid $(cat "$PIDFILE"))"
+            ts_cmd status 2>&1 || true
+        else
+            echo "tailscaled stopped"
+            exit 1
+        fi
+        ;;
+esac

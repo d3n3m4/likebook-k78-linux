@@ -41,6 +41,7 @@ local AUTO_WF_WINDOW_MS = 350
 
 local fb = framebuffer:extend{
     fd = -1,
+    fb_bpp = 8,               -- Unlocks KOReader C software dithering (sw_dithering) on 16-gray EBC
     native_w = 1872,
     native_h = 1404,
     mmap_addr = nil,
@@ -224,6 +225,8 @@ function fb:_sendFast(x, y, w, h)
     elseif self._last_fast_t and time.to_ms(now - self._last_fast_t) <= AUTO_WF_WINDOW_MS then
         -- Continuous stylus drawing or scrolling detected -> engage 85Hz A2-Waterfall!
         self:_setWaterfall(true)
+    else
+        self:_setWaterfall(false)
     end
     self._last_fast_t = now
     self:_send(ebc.EPD_A2, x, y, w, h, true)

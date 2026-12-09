@@ -1,41 +1,110 @@
 #!/bin/sh
-# Cleanly reset RK3368 dwc_otg USB RNDIS gadget + dnsmasq (used after suspend/resume or manual reset).
-G=/config/usb_gadget/g1
-[ -d "$G" ] || exit 0
-UDC=$(ls /sys/class/udc 2>/dev/null | head -n1)
-[ -n "$UDC" ] || exit 0
+# Configure or reset RK3368 dwc_otg USB gadget on Likebook K78W Pure Linux.
+# Modes (persisted in /etc/k78/usb.mode, or passed as $1):
+#   rndis : USB Ethernet 192.168.7.2/24 + dnsmasq DHCP (default, PC / SSH / 2nd screen / tablet)
+#   midi  : Class-compliant USB-MIDI 1.0 (plug straight into Sidecar Pi USB-A, Elektron, Norns, etc.)
+#   combo : Composite RNDIS + USB-MIDI on a single cable (Linux PC hosts)
 
-echo "" > "$G/UDC" 2>/dev/null || true
-sleep 0.3
-echo "$UDC" > "$G/UDC" 2>/dev/null || true
-sleep 0.5
-
-USB_IF=""
-[ -r "$G/functions/rndis.gs4/ifname" ] && USB_IF=$(cat "$G/functions/rndis.gs4/ifname" 2>/dev/null)
-if [ -z "$USB_IF" ]; then
-    for n in /sys/class/net/*; do
-        b=$(basename "$n")
-        case "$b" in usb*|rndis*) USB_IF="$b"; break ;; esac
-    done
+mkdir -p /etc/k78
+MODE_FILE=/etc/k78/usb.mode
+if [ -n "${1:-}" ]; then
+    case "$1" in
+        rndis|midi|combo) echo "$1" > "$MODE_FILE" ;;
+        *) echo "Usage: $0 [rndis|midi|combo]" >&2; exit 1 ;;
+    esac
 fi
-[ -n "$USB_IF" ] || exit 0
+MODE=$(cat "$MODE_FILE" 2>/dev/null || echo rndis)
+case "$MODE" in rndis|midi|combo) ;; *) MODE=rndis ;; esac
 
-ip addr flush dev "$USB_IF" 2>/dev/null || true
-ip addr add 192.168.7.2/24 dev "$USB_IF" 2>/dev/null || true
-ip link set "$USB_IF" up 2>/dev/null || true
+mountpoint -q /config || mount -t configfs none /config 2>/dev/null || true
+G=/config/usb_gadget/g1
+mkdir -p "$G/strings/0x409" "$G/configs/b.1/strings/0x409"
 
+UDC=$(ls /sys/class/udc 2>/dev/null | head -n1)
+echo "" > "$G/UDC" 2>/dev/null || true
+sleep 0.25
+
+rm -f "$G/configs/b.1/f1" "$G/configs/b.1/f2" 2>/dev/null || true
 killall dnsmasq 2>/dev/null || true
-sleep 0.2
-/usr/sbin/dnsmasq \
-    --conf-file=/dev/null \
-    --user=root \
-    --interface="$USB_IF" \
-    --except-interface=lo \
-    --bind-interfaces \
-    --port=0 \
-    --dhcp-range=192.168.7.10,192.168.7.20,255.255.255.0,12h \
-    --dhcp-option=3 \
-    --dhcp-option=6 \
-    --dhcp-leasefile=/tmp/dnsmasq.leases \
-    --pid-file=/run/dnsmasq.pid \
-    --log-facility=/tmp/dnsmasq.log
+
+echo 0x0310 > "$G/bcdDevice"
+echo 0x0200 > "$G/bcdUSB"
+echo "K78W-LINUX" > "$G/strings/0x409/serialnumber"
+echo "Boyue" > "$G/strings/0x409/manufacturer"
+echo 500 > "$G/configs/b.1/MaxPower"
+
+setup_rndis_fn() {
+    mkdir -p "$G/functions/rndis.gs4"
+    [ -e "$G/functions/rndis.gs4/dev_addr" ] && echo "02:78:00:00:00:02" > "$G/functions/rndis.gs4/dev_addr" 2>/dev/null || true
+    [ -e "$G/functions/rndis.gs4/host_addr" ] && echo "02:78:00:00:00:01" > "$G/functions/rndis.gs4/host_addr" 2>/dev/null || true
+}
+
+setup_midi_fn() {
+    mkdir -p "$G/functions/midi.gs0" 2>/dev/null || return 1
+    [ -w "$G/functions/midi.gs0/id" ] && echo "K78WMIDI" > "$G/functions/midi.gs0/id" 2>/dev/null || true
+    [ -w "$G/functions/midi.gs0/in_ports" ] && echo 1 > "$G/functions/midi.gs0/in_ports" 2>/dev/null || true
+    [ -w "$G/functions/midi.gs0/out_ports" ] && echo 1 > "$G/functions/midi.gs0/out_ports" 2>/dev/null || true
+    [ -w "$G/functions/midi.gs0/buflen" ] && echo 256 > "$G/functions/midi.gs0/buflen" 2>/dev/null || true
+    return 0
+}
+
+if [ "$MODE" = "midi" ]; then
+    echo 0x1d6b > "$G/idVendor"
+    echo 0x0104 > "$G/idProduct"
+    echo "Likebook-K78W-MIDI" > "$G/strings/0x409/product"
+    echo "usb-midi" > "$G/configs/b.1/strings/0x409/configuration"
+    if setup_midi_fn; then
+        ln -s "$G/functions/midi.gs0" "$G/configs/b.1/f1"
+    fi
+elif [ "$MODE" = "combo" ]; then
+    echo 0x1d6b > "$G/idVendor"
+    echo 0x0105 > "$G/idProduct"
+    echo "Likebook-K78W-RNDIS-MIDI" > "$G/strings/0x409/product"
+    echo "rndis-midi" > "$G/configs/b.1/strings/0x409/configuration"
+    setup_rndis_fn
+    ln -s "$G/functions/rndis.gs4" "$G/configs/b.1/f1"
+    if setup_midi_fn; then
+        ln -s "$G/functions/midi.gs0" "$G/configs/b.1/f2"
+    fi
+else
+    echo 0x2207 > "$G/idVendor"
+    echo 0x0003 > "$G/idProduct"
+    echo "Likebook-K78W-Linux" > "$G/strings/0x409/product"
+    echo "rndis" > "$G/configs/b.1/strings/0x409/configuration"
+    setup_rndis_fn
+    ln -s "$G/functions/rndis.gs4" "$G/configs/b.1/f1"
+fi
+
+[ -n "$UDC" ] && echo "$UDC" > "$G/UDC" 2>/dev/null || true
+sleep 0.4
+
+if [ "$MODE" = "rndis" ] || [ "$MODE" = "combo" ]; then
+    USB_IF=""
+    [ -r "$G/functions/rndis.gs4/ifname" ] && USB_IF=$(cat "$G/functions/rndis.gs4/ifname" 2>/dev/null)
+    if [ -z "$USB_IF" ]; then
+        for n in /sys/class/net/*; do
+            b=$(basename "$n")
+            case "$b" in usb*|rndis*) USB_IF="$b"; break ;; esac
+        done
+    fi
+    if [ -n "$USB_IF" ]; then
+        ip addr flush dev "$USB_IF" 2>/dev/null || true
+        ip link set dev "$USB_IF" mtu 1380 2>/dev/null || true
+        ip addr add 192.168.7.2/24 dev "$USB_IF" 2>/dev/null || true
+        ip link set "$USB_IF" up 2>/dev/null || true
+        /usr/sbin/dnsmasq \
+            --conf-file=/dev/null \
+            --user=root \
+            --interface="$USB_IF" \
+            --except-interface=lo \
+            --bind-interfaces \
+            --port=0 \
+            --dhcp-range=192.168.7.10,192.168.7.20,255.255.255.0,12h \
+            --dhcp-option=3 \
+            --dhcp-option=6 \
+            --dhcp-leasefile=/tmp/dnsmasq.leases \
+            --pid-file=/run/dnsmasq.pid \
+            --log-facility=/tmp/dnsmasq.log 2>/dev/null || true
+    fi
+fi
+echo "USB mode active: $MODE"

@@ -14,22 +14,28 @@
 #define PROT_RW    3
 #define MAP_SHARED 1
 
-#define EBC_GET_BUFFER  0x7000
-#define EBC_SEND_BUFFER 0x7001
-#define EPD_FULL_GC16   2
+#define EBC_GET_BUFFER       0x7000
+#define EBC_SEND_BUFFER      0x7001
+#define EBC_DISABLE_A2_FORCE 0x7006
+#define EPD_FULL             1
+#define EBC_WHITE            0x1e
 
+// Verified 56-byte (0x38) struct ebc_buf_info from RK3368 Linux 4.4.103 ebc_io_ctl()
 struct ebc_buf_info {
-    int offset;
-    int epd_mode;
-    int height;
-    int width;
-    int panel_color;
-    int win_x1;
-    int win_y1;
-    int win_x2;
-    int win_y2;
-    int width_mm;
-    int height_mm;
+    int offset;       // +0x00
+    int epd_mode;     // +0x04
+    int height;       // +0x08 (1404)
+    int width;        // +0x0c (1872)
+    int vir_height;   // +0x10 (1404)
+    int vir_width;    // +0x14 (1872)
+    int fb_width;     // +0x18 (1872)
+    int fb_height;    // +0x1c (1404)
+    int color_panel;  // +0x20 (0 = monochrome grayscale)
+    int win_x1;       // +0x24
+    int win_y1;       // +0x28
+    int win_x2;       // +0x2c
+    int win_y2;       // +0x30
+    int rotate;       // +0x34 (90)
 };
 
 static inline long sc1(long n, long a0) {
@@ -171,6 +177,8 @@ void main_entry(void) {
     uint8_t *ip = (uint8_t *)&info;
     for (unsigned i = 0; i < sizeof(info); i++) ip[i] = 0;
 
+    sc3(SYS_ioctl, fd, EBC_DISABLE_A2_FORCE, 0);
+
     if (sc3(SYS_ioctl, fd, EBC_GET_BUFFER, (long)&info) < 0) {
         log_str("k78_ebc_banner: EBC_GET_BUFFER failed\n");
         sc1(SYS_exit, 3);
@@ -185,7 +193,7 @@ void main_entry(void) {
     }
 
     uint8_t *buf = (uint8_t *)addr + info.offset;
-    for (int i = 0; i < w * h; i++) buf[i] = 0xff;
+    for (int i = 0; i < w * h; i++) buf[i] = EBC_WHITE;
 
     // Border rectangle in portrait coordinates (1404x1872)
     for (int x = 60; x < 1344; x++) {
@@ -209,7 +217,8 @@ void main_entry(void) {
     draw_str(buf, w, h, 120, 1080, 5, "SSH: ROOT@192.168.7.2");
     draw_str(buf, w, h, 120, 1180, 4, "PASS: K78");
 
-    info.epd_mode = EPD_FULL_GC16;
+    info.epd_mode = EPD_FULL;
+    info.color_panel = 0;
     info.win_x1 = 0; info.win_y1 = 0;
     info.win_x2 = w; info.win_y2 = h;
     long sr = sc3(SYS_ioctl, fd, EBC_SEND_BUFFER, (long)&info);

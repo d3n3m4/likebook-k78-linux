@@ -438,6 +438,15 @@ function K78Board:onStylusSlot(slot)
     end
 
     -- Toolbar button click with stylus
+    if Device.translateStylusXY then
+        x, y = Device:translateStylusXY(x, y)
+    else
+        local rot = Screen:getTouchRotation()
+        local W, H = Screen:getWidth(), Screen:getHeight()
+        if rot == 1 then x, y = W - y, x
+        elseif rot == 2 then x, y = W - x, H - y
+        elseif rot == 3 then x, y = y, H - x end
+    end
     local bid = self:hitButton(x, y)
     if bid and not self.active_stroke and not self.shape_start then
         if not self._btn_down then
@@ -655,11 +664,24 @@ function K78Board:paintTo(bb, ox, oy)
     end
 end
 
-function K78Board:onClose()
-    if self.closed then return true end
+function K78Board:_cleanup()
+    if self.closed then return end
     self.closed = true
     if Screen._setWaterfall then Screen:_setWaterfall(false) end
     Device.input:registerStylusCallback(self._prev_stylus_cb)
+end
+
+function K78Board:onSuspend()
+    if Screen._setWaterfall then Screen:_setWaterfall(false) end
+end
+
+function K78Board:onCloseWidget()
+    self:_cleanup()
+end
+
+function K78Board:onClose()
+    if self.closed then return true end
+    self:_cleanup()
     UIManager:close(self)
     UIManager:setDirty("all", "full")
     return true

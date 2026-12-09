@@ -1,9 +1,9 @@
 --[[
 K78-TABLET — Tablette Graphique Wacom 4096 + Inclinaison + Survol + Trackpad + ExpressKeys
-pour piloter un PC Linux (KDE Plasma / GNOME Wayland) depuis le Likebook Ares Note K78W via USB (<1ms) ou Wi-Fi !
+pour piloter le PC Linux (KDE Plasma Wayland) depuis le Likebook Ares Note K78W via USB (<1ms) ou Wi-Fi !
 
 Lancé en 1 tap depuis ⊞ Apps Custom (/data/apps/05_tablette_pc.lua).
-Requiert k78-tablet-host.service côté PC Linux (UDP 19780).
+Requiert k78-tablet-host.service côté le PC Linux (UDP 19780).
 ]]--
 
 local Blitbuffer = require("ffi/blitbuffer")
@@ -139,6 +139,7 @@ function K78Tablet:init()
     end)
 
     self:startBridge()
+    self:syncSender()
     self:pingHost()
 
     -- Auto-check connection every 1s so "● CONNECTÉ" appears automatically!
@@ -292,10 +293,17 @@ function K78Tablet:startBridge()
 end
 
 function K78Tablet:syncSender()
-    -- Update wacom_en & orient live via local bridge without dropping TCP connection!
+    -- Update wacom_en, orient & optional Wi-Fi UDP target live via local bridge!
     if self.udp then
         local cfg = string.char(0x4B, 5, (self.mode == "wacom") and 1 or 0, self.landscape and 1 or 0)
         pcall(self.udp.sendto, self.udp, cfg, "127.0.0.1", LOCAL_BRIDGE_PORT)
+        local a, b, c, d = 0, 0, 0, 0
+        if self.use_wifi and self.wifi_ip then
+            local s1, s2, s3, s4 = self.wifi_ip:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+            if s1 then a, b, c, d = tonumber(s1), tonumber(s2), tonumber(s3), tonumber(s4) end
+        end
+        local wcfg = string.char(0x4B, 6, a, b, c, d) .. pack_u16(PORT)
+        pcall(self.udp.sendto, self.udp, wcfg, "127.0.0.1", LOCAL_BRIDGE_PORT)
     end
 end
 
@@ -366,6 +374,7 @@ function K78Tablet:onStylusSlot(slot)
         self._tp_last = nil
         return true
     end
+    if Device.translateStylusXY then x, y = Device:translateStylusXY(x, y) end
 
     -- Lift / hover
     if not slot.id or slot.id == -1 then
@@ -476,7 +485,7 @@ function K78Tablet:paintTo(bb, ox, oy)
 
     local st_txt = string.format(
         "%s  |  Cible : %s:%d  |  %s",
-        self.connected and "● PC LINUX CONNECTÉ" or "○ EN ATTENTE DU PC LINUX (vérifie USB/Wi-Fi)",
+        self.connected and "● CACHYOS CONNECTÉ" or "○ EN ATTENTE DE CACHYOS (vérifie USB/Wi-Fi)",
         self.target_ip, PORT,
         self.mode == "wacom"
             and (self.landscape and "Wacom 4096 + Inclinaison + Survol (tiens en PAYSAGE, boutons à gauche)"
@@ -513,16 +522,17 @@ function K78Tablet:paintTo(bb, ox, oy)
         bb:paintRect(sx, oy + pb.y + 3, 2, pb.h - 6, GRAY_MID)
         bb:paintRect(sx + 2, oy + pb.y + 3, self.scroll_w - 5, pb.h - 6, GRAY_BG)
         drawTextCentered(bb, self.font_sm, "MOLETTE", sx, oy + pb.y + math.floor(pb.h / 2) - 20, self.scroll_w, 40, GRAY_DARK)
-        drawTextCentered(bb, self.font_big, "TRACKPAD PC LINUX",
+        drawTextCentered(bb, self.font_big, "TRACKPAD LINUX",
             ox + pb.x, oy + pb.y + math.floor(pb.h / 2) - 35, pb.w - self.scroll_w, 50, GRAY_MID)
         drawTextCentered(bb, self.font_sm, "Glisser = curseur  •  1 tap = clic gauche  •  2 doigts = clic droit",
             ox + pb.x, oy + pb.y + math.floor(pb.h / 2) + 20, pb.w - self.scroll_w, 40, GRAY_MID)
     end
 end
 
-function K78Tablet:onClose()
-    if self.closed then return true end
+function K78Tablet:_cleanup()
+    if self.closed then return end
     self.closed = true
+    UIManager:unschedule(self._poll_fn)
     self:stopSender()
     if self.space_held then
         self:sendKey(0, K_SPACE, 0)
@@ -533,6 +543,27 @@ function K78Tablet:onClose()
         pcall(self.udp.close, self.udp)
         self.udp = nil
     end
+end
+
+function K78Tablet:onSuspend()
+    self:stopSender()
+end
+
+function K78Tablet:onResume()
+    if not self.closed then
+        self:startBridge()
+        self:syncSender()
+    end
+    return false
+end
+
+function K78Tablet:onCloseWidget()
+    self:_cleanup()
+end
+
+function K78Tablet:onClose()
+    if self.closed then return true end
+    self:_cleanup()
     UIManager:close(self)
     UIManager:setDirty("all", "full")
     return true

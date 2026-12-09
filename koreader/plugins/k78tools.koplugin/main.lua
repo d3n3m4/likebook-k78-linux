@@ -2,11 +2,11 @@
 k78tools.koplugin — Barre rapide et lanceur d'apps custom pour Likebook Ares Note K78W (Linux Pur).
 
 Ajoute 5 icônes 1-tap à droite de l'icône crayon d'Ink Away dans la barre de menu KOReader :
+  0. k78.fav   : Favoris (liste en 1 tap ; dans un livre : ajouter/retirer + ouvrir la liste)
   1. k78.eink  : Modes E-Ink (Auto GC16+Waterfall 85Hz / Waterfall forcé / Qualité GC16 / Flash / Mode Nuit)
   2. k78.light : Éclairage froid / chaud (panneau natif KOReader en 1 tap)
   3. k78.wifi  : Wi-Fi & Syncthing (bascule rapide + réseaux + URL & IP)
-  4. k78.apps  : Lanceur Apps Custom (/data/apps/*.sh et *.lua) + Rotation + État système + Alimentation
-  5. k78.sleep : Mise en veille matérielle immédiate (Suspend-to-RAM)
+  4. k78.apps  : Jeux (retirés de Tools) + Apps Custom (/data/apps/*.sh et *.lua) + Rotation + État système + Alimentation
 ]]--
 
 local ButtonDialog = require("ui/widget/buttondialog")
@@ -31,8 +31,32 @@ local K78Tools = WidgetContainer:extend{
     is_doc_only = false,
 }
 
-local APPS_DIR = "/data/apps"
-local ICON_NAMES = { "k78.eink", "k78.light", "k78.wifi", "k78.apps", "k78.sleep" }
+local PLUGIN_DIR = (debug.getinfo(1, "S").source or ""):match("^@(.*/)main%.lua$") or "/opt/koreader/plugins/k78tools.koplugin/"
+local function getRemote()
+    if not package.loaded["k78_remote"] then
+        local ok, mod = pcall(dofile, PLUGIN_DIR .. "remote.lua")
+        if ok and type(mod) == "table" then
+            package.loaded["k78_remote"] = mod
+        end
+    end
+    return package.loaded["k78_remote"]
+end
+
+local APPS_DIRS = { "/opt/koreader/apps", "/data/apps" }
+local ICON_NAMES = { "k78.fav", "k78.eink", "k78.light", "k78.wifi", "k78.apps" }
+
+-- Jeux (plugins tiers) : retirés du menu Tools et proposés dans l'icône Apps.
+-- clé = nom de l'entrée menu_items du plugin
+local GAMES = {
+    { key = "sudoku",     label = "Sudoku" },
+    { key = "sudokuplus", label = "Sudoku+" },
+    { key = "game2048",   label = "2048" },
+    { key = "sokoban",    label = "Sokoban" },
+    { key = "kochess",    label = "Échecs" },
+    { key = "frotz",      label = "Fiction interactive" },
+}
+local GAME_KEYS = {}
+for _, g in ipairs(GAMES) do GAME_KEYS[g.key] = true end
 
 local function readAll(path)
     local f = io.open(path, "rb")
@@ -213,7 +237,7 @@ function K78Tools:showFrontlight()
     UIManager:broadcastEvent(Event:new("ShowFlDialog"))
 end
 
--- 3. Dialog Wi-Fi & Syncthing
+-- 3. Dialog Wi-Fi, Syncthing & Mode USB (RNDIS / MIDI Sidecar)
 function K78Tools:showWifiSyncDialog()
     local wifi_on = NetworkMgr:isWifiOn()
     local wifi_ip = getIfaceIP("wlan0")
@@ -221,15 +245,26 @@ function K78Tools:showWifiSyncDialog()
     local st_on = isSyncthingRunning()
     local usb_ip = getIfaceIP("usb0") or "192.168.7.2"
     local url_ip = wifi_ip or usb_ip
+    local ts_ip = (cmdOut("/usr/local/bin/k78-tailscale ip 2>/dev/null"):gsub("%s+$", ""))
+    local rem = getRemote()
+    local rem_on = rem and rem.isRunning()
+    local rem_ip = (ts_ip ~= "" and ts_ip) or url_ip
+    local usb_mode = (readLine("/etc/k78/usb.mode") or "rndis"):gsub("%s+$", "")
 
     local header = string.format(
-        "Wi-Fi : %s\nSyncthing : %s\nWeb UI : http://%s:8384",
+        "Wi-Fi : %s\nUSB : %s  |  Syncthing : %s\niOS Télécommande : %s",
         wifi_on and ((ssid or "Actif") .. (wifi_ip and (" (" .. wifi_ip .. ")") or " (sans IP)")) or "Coupé",
+        usb_mode:upper(),
         st_on and "Actif" or "Arrêté",
-        url_ip
+        rem_on and ("http://" .. rem_ip .. ":" .. rem.port()) or "Arrêtée"
     )
 
     local dlg
+    local function setUsbMode(m, lbl)
+        UIManager:close(dlg)
+        os.execute("/usr/local/bin/k78-usb-reset " .. m .. " >/tmp/k78-usb-reset.log 2>&1 &")
+        UIManager:show(InfoMessage:new{ text = "Mode USB : " .. lbl, timeout = 1.8 })
+    end
     dlg = ButtonDialog:new{
         title = header,
         title_align = "center",
@@ -277,6 +312,35 @@ function K78Tools:showWifiSyncDialog()
                 end,
             } },
             { {
+                text = (rem_on and "● " or "○ ") .. "Télécommande iOS (http://" .. rem_ip .. ":8780)",
+                callback = function()
+                    UIManager:close(dlg)
+                    if rem then
+                        rem.setEnabled(not rem_on)
+                        UIManager:show(InfoMessage:new{
+                            text = (not rem_on)
+                                and ("Télécommande iOS activée :\nhttp://" .. rem_ip .. ":8780")
+                                or "Télécommande iOS désactivée.",
+                            timeout = 2.5,
+                        })
+                    end
+                end,
+            } },
+            {
+                {
+                    text = (usb_mode == "rndis" and "● " or "○ ") .. "USB PC (RNDIS)",
+                    callback = function() setUsbMode("rndis", "RNDIS réseau PC (192.168.7.2)") end,
+                },
+                {
+                    text = (usb_mode == "midi" and "● " or "○ ") .. "USB-MIDI (Sidecar)",
+                    callback = function() setUsbMode("midi", "USB-MIDI Class Compliant (Sidecar USB-A)") end,
+                },
+                {
+                    text = (usb_mode == "combo" and "● " or "○ ") .. "Combo PC+MIDI",
+                    callback = function() setUsbMode("combo", "Composite RNDIS + USB-MIDI (Linux)") end,
+                },
+            },
+            { {
                 text = "Fermer",
                 callback = function() UIManager:close(dlg) end,
             } },
@@ -285,26 +349,29 @@ function K78Tools:showWifiSyncDialog()
     UIManager:show(dlg)
 end
 
--- Scan /data/apps/*.sh and /data/apps/*.lua
+-- Scan /opt/koreader/apps (built-in) + /data/apps (user overrides)
 local function listCustomApps()
-    local apps = {}
-    if lfs.attributes(APPS_DIR, "mode") ~= "directory" then
-        pcall(lfs.mkdir, APPS_DIR)
-        return apps
-    end
-    for entry in lfs.dir(APPS_DIR) do
-        if entry:sub(1, 1) ~= "." then
-            local full = APPS_DIR .. "/" .. entry
-            if lfs.attributes(full, "mode") == "file" then
-                local ext = entry:lower():match("%.([a-z0-9]+)$")
-                if ext == "sh" or ext == "lua" then
-                    local title = entry:gsub("^%d+[_%-]", ""):gsub("%.[^%.]+$", ""):gsub("[_%-]", " ")
-                    title = title:sub(1, 1):upper() .. title:sub(2)
-                    table.insert(apps, { name = entry, title = title, path = full, ext = ext })
+    local by_name = {}
+    pcall(lfs.mkdir, "/data/apps")
+    for _, dir in ipairs(APPS_DIRS) do
+        if lfs.attributes(dir, "mode") == "directory" then
+            for entry in lfs.dir(dir) do
+                if entry:sub(1, 1) ~= "." then
+                    local full = dir .. "/" .. entry
+                    if lfs.attributes(full, "mode") == "file" then
+                        local ext = entry:lower():match("%.([a-z0-9]+)$")
+                        if ext == "sh" or ext == "lua" then
+                            local title = entry:gsub("^%d+[_%-]", ""):gsub("%.[^%.]+$", ""):gsub("[_%-]", " ")
+                            title = title:sub(1, 1):upper() .. title:sub(2)
+                            by_name[entry] = { name = entry, title = title, path = full, ext = ext }
+                        end
+                    end
                 end
             end
         end
     end
+    local apps = {}
+    for _, a in pairs(by_name) do table.insert(apps, a) end
     table.sort(apps, function(a, b) return a.name < b.name end)
     return apps
 end
@@ -328,6 +395,55 @@ function K78Tools:runCustomApp(app)
             text = out,
         })
     end
+end
+
+-- Petit rendu d'entrées de menu KOReader (callback / sub_item_table / checked / enabled)
+local function itemText(it)
+    local t = (it.text_func and it.text_func()) or it.text or "?"
+    if it.checked_func then t = (it.checked_func() and "☑ " or "☐ ") .. t end
+    return t
+end
+
+function K78Tools:openMenuItem(it, parent_title, parent_items)
+    local subs = it.sub_item_table or (it.sub_item_table_func and it.sub_item_table_func())
+    if subs then
+        self:showMenuItems((it.text_func and it.text_func()) or it.text or parent_title, subs)
+    elseif it.callback then
+        it.callback()
+        if it.checked_func and parent_items then
+            self:showMenuItems(parent_title, parent_items)
+        end
+    end
+end
+
+function K78Tools:showMenuItems(title, items)
+    local dlg
+    local buttons = {}
+    for _, it in ipairs(items) do
+        local item = it
+        if item.text or item.text_func then
+            table.insert(buttons, { {
+                text = itemText(item),
+                enabled = not (item.enabled_func and not item.enabled_func()),
+                callback = function()
+                    UIManager:close(dlg)
+                    self:openMenuItem(item, title, items)
+                end,
+            } })
+        end
+    end
+    table.insert(buttons, { { text = "Fermer", callback = function() UIManager:close(dlg) end } })
+    dlg = ButtonDialog:new{ title = title, title_align = "center", buttons = buttons }
+    UIManager:show(dlg)
+end
+
+function K78Tools:capturedGames()
+    local menu = self.ui and self.ui.menu
+    if not menu then return {} end
+    if not menu.__k78_games and menu.tab_item_table == nil and menu.setUpdateItemTable then
+        pcall(menu.setUpdateItemTable, menu)
+    end
+    return menu.__k78_games or {}
 end
 
 -- 4. Dialog Apps Custom & Outils K78W
@@ -361,6 +477,23 @@ function K78Tools:showAppsDialog()
             end,
         } },
     }
+
+    local captured = self:capturedGames()
+    local row
+    for _, g in ipairs(GAMES) do
+        local item = captured[g.key]
+        if item then
+            if not row or #row == 2 then row = {}; table.insert(buttons, row) end
+            local label = g.label
+            table.insert(row, {
+                text = "♟ " .. label,
+                callback = function()
+                    UIManager:close(dlg)
+                    self:openMenuItem(item, label)
+                end,
+            })
+        end
+    end
 
     local custom = listCustomApps()
     for _, app in ipairs(custom) do
@@ -432,9 +565,50 @@ function K78Tools:showAppsDialog()
     UIManager:show(dlg)
 end
 
--- 5. Mise en veille immédiate
-function K78Tools:triggerSleep()
-    UIManager:broadcastEvent(Event:new("RequestSuspend"))
+-- 5. Favoris : gestionnaire de fichiers = liste en 1 tap ;
+--    dans un livre = ajouter/retirer ce livre + ouvrir la liste
+function K78Tools:showFavorites()
+    local ReadCollection = require("readcollection")
+    local coll = self.ui.collections
+    local fav = ReadCollection.default_collection_name
+    local file = self.ui.document and self.ui.document.file
+    if not file then
+        if coll then coll:onShowColl(fav) end
+        return
+    end
+    local title = (self.ui.doc_props and self.ui.doc_props.display_title)
+        or file:match("([^/]+)$") or file
+    local is_fav = ReadCollection:isFileInCollection(file, fav)
+    local dlg
+    dlg = ButtonDialog:new{
+        title = title,
+        buttons = {
+            {{
+                text = is_fav and "☆ Retirer des favoris" or "★ Ajouter aux favoris",
+                callback = function()
+                    UIManager:close(dlg)
+                    if is_fav then
+                        ReadCollection:removeItem(file, fav)
+                    else
+                        ReadCollection:addItem(file, fav)
+                        ReadCollection:write({ [fav] = true })
+                    end
+                    UIManager:show(InfoMessage:new{
+                        text = is_fav and "Retiré des favoris" or "Ajouté aux favoris",
+                        timeout = 1,
+                    })
+                end,
+            }},
+            {{
+                text = "Ouvrir les favoris",
+                callback = function()
+                    UIManager:close(dlg)
+                    if coll then coll:onShowColl(fav) end
+                end,
+            }},
+        },
+    }
+    UIManager:show(dlg)
 end
 
 -- Patch FileManagerMenu & ReaderMenu to insert our 5 icons right after Ink Away's pencil icon
@@ -445,6 +619,14 @@ local function patchMenuClass(menu_class)
     menu_class.__k78tools_patched = true
 
     menu_class.setUpdateItemTable = function(self, ...)
+        -- Les jeux ne vont pas dans Tools : on garde leur entrée pour l'icône Apps
+        if type(self.menu_items) == "table" and not getmetatable(self.menu_items) then
+            local menu = self
+            menu.__k78_games = menu.__k78_games or {}
+            setmetatable(self.menu_items, { __newindex = function(t, k, v)
+                if GAME_KEYS[k] then menu.__k78_games[k] = v else rawset(t, k, v) end
+            end })
+        end
         orig(self, ...)
         local tabs = self.tab_item_table
         if type(tabs) ~= "table" then return end
@@ -472,11 +654,11 @@ local function patchMenuClass(menu_class)
         end
 
         local entries = {
+            { icon = "k78.fav",   remember = false, callback = wrap(function(p) p:showFavorites() end) },
             { icon = "k78.eink",  remember = false, callback = wrap(function(p) p:showEinkDialog() end) },
             { icon = "k78.light", remember = false, callback = wrap(function(p) p:showFrontlight() end) },
             { icon = "k78.wifi",  remember = false, callback = wrap(function(p) p:showWifiSyncDialog() end) },
             { icon = "k78.apps",  remember = false, callback = wrap(function(p) p:showAppsDialog() end) },
-            { icon = "k78.sleep", remember = false, callback = wrap(function(p) p:triggerSleep() end) },
         }
         for idx, entry in ipairs(entries) do
             table.insert(tabs, pos + idx - 1, entry)
@@ -486,6 +668,24 @@ end
 
 K78Tools.by_ui = setmetatable({}, { __mode = "k" })
 
+function K78Tools:listCustomAppsForRemote()
+    local out = {}
+    for _, a in ipairs(listCustomApps()) do
+        table.insert(out, { name = a.name, title = a.title })
+    end
+    return out
+end
+
+function K78Tools:launchRemoteApp(name)
+    for _, a in ipairs(listCustomApps()) do
+        if a.name == name then
+            self:runCustomApp(a)
+            return true
+        end
+    end
+    return false
+end
+
 function K78Tools:init()
     K78Tools.by_ui[self.ui] = self
     self:onDispatcherRegisterActions()
@@ -493,13 +693,31 @@ function K78Tools:init()
 
     if not K78Tools._installed then
         K78Tools._installed = true
-        local dir = debug.getinfo(1, "S").source:match("^@(.*/)main%.lua$") or "./"
-        installIcons(dir)
+        installIcons(PLUGIN_DIR)
         for _, mod in ipairs({ "apps/filemanager/filemanagermenu", "apps/reader/modules/readermenu" }) do
             local ok, cls = pcall(require, mod)
             if ok then patchMenuClass(cls) end
         end
     end
+    local rem = getRemote()
+    if rem then
+        UIManager:nextTick(function() rem.attach(self) end)
+    end
+end
+
+function K78Tools:onCloseWidget()
+    local rem = getRemote()
+    if rem then rem.detach(self) end
+end
+
+function K78Tools:onSuspend()
+    local rem = getRemote()
+    if rem then rem.stop() end
+end
+
+function K78Tools:onResume()
+    local rem = getRemote()
+    if rem and rem.isEnabled() then rem.start() end
 end
 
 function K78Tools:onDispatcherRegisterActions()

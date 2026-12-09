@@ -13,10 +13,12 @@ Technical reference for the **Boyue Likebook Ares Note K78 / K78W** running Pure
 | Stylus | **Wacom EMR** (`/dev/input/event0`) | 4096 pressure levels, hover distance (`0..255`), X/Y tilt, eraser; raw axis `11864 × 15818` |
 | Capacitive Touch | Cypress `cyttsp5` (`/dev/input/event1`) | Multi-touch, raw axis `1403 × 1871` |
 | Buttons | Power / Back / Keys (`/dev/input/event2`, `/dev/input/event4`) | Back capacitive key + side power key |
+| Sleep Cover | Hall sensor `rockchip,hall` (`/sys/class/switch/hall/state`) | Active-low GPIO (`0` = closed, `1` = open) + `rk_send_power_key` wakeup |
 | Dual Frontlight | Cold + Warm PWM backlight | `/sys/class/backlight/rk28_bl/brightness` and `rk28_bl_warm/brightness` (`0..255`) |
 | Battery | Sysfs power supply | `/sys/class/power_supply/battery/{capacity,status}` |
 | Audio | **Wolfson WM8904** ALSA DAC (`48 kHz` stereo) | Driven directly by `k78_upic_engine` via raw ALSA ioctls (`-nostdlib`) |
-| Wi-Fi / BT | AP6236 (`bcm43436b0`) / AP6255 | Firmware loaded from `/lib/firmware` (user-supplied from stock system) |
+| USB Gadget / Host | `dwc_otg` OTG (`f_rndis` + `f_midi` ConfigFS; host `cdc_ncm`, `asix`) | Switchable RNDIS (`192.168.7.2`), class-compliant USB-MIDI 1.0, or composite |
+| Wi-Fi / BT | AP6236 (`bcm43436b0`) / AP6255 (`bcm43455c0`) | Auto-detected via SDIO device ID (`0xa9bf` = AP6255) |
 | Recovery / Loader | Rockchip MaskROM / Loader (`2207:330a`) | Hold pinhole reset (left of USB-C) while plugging USB |
 
 ---

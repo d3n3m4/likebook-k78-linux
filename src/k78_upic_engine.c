@@ -727,6 +727,9 @@ void main_entry(void) {
 
     int16_t pcm_buf[1024 * 2];
     if (period > 1024) period = 256;
+    int idle_blocks = 0;
+    int pcm_paused = 0;
+    int tail_blocks = (int)((sr * 6U) / (period * 5U)) + 8; // ~1.2 s reverb decay before ALSA sleep
 
     while (!shm->quit) {
         if (shm->volume != last_vol) {
@@ -739,6 +742,26 @@ void main_entry(void) {
         }
         if (shm->export_req == 1) {
             export_wav(shm, sr);
+            idle_blocks = 0;
+        }
+
+        if (!shm->playing && !shm->live_on) {
+            if (idle_blocks < tail_blocks) {
+                idle_blocks++;
+            } else {
+                if (!pcm_paused) {
+                    sc3(SYS_ioctl, pfd, SNDRV_PCM_IOCTL_DROP, 0);
+                    pcm_paused = 1;
+                }
+                sleep_ms(20);
+                continue;
+            }
+        } else {
+            idle_blocks = 0;
+            if (pcm_paused) {
+                sc3(SYS_ioctl, pfd, SNDRV_PCM_IOCTL_PREPARE, 0);
+                pcm_paused = 0;
+            }
         }
 
         render_block(shm, pcm_buf, (int)period, (float)sr, 0);

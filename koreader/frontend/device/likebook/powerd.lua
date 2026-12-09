@@ -10,6 +10,7 @@ local COLD_BL = "/sys/class/backlight/rk28_bl/brightness"
 local WARM_BL = "/sys/class/backlight/rk28_bl_warm/brightness"
 local BAT_CAP = "/sys/class/power_supply/battery/capacity"
 local BAT_STATUS = "/sys/class/power_supply/battery/status"
+local USB_CARRIER = "/sys/class/net/usb0/carrier"
 
 local LikebookPowerD = BasePowerD:new{
     fl_min = 0,
@@ -100,12 +101,24 @@ function LikebookPowerD:getCapacityHW()
     return self:read_int_file(BAT_CAP) or 0
 end
 
+function LikebookPowerD:isUsbDataConnected()
+    return self:read_int_file(USB_CARRIER) == 1
+end
+
 function LikebookPowerD:isChargingHW()
+    if self:isUsbDataConnected() then
+        return true
+    end
     local st = self:read_str_file(BAT_STATUS)
     return st == "Charging" or st == "Full"
 end
 
 function LikebookPowerD:isChargedHW()
+    -- Tant qu'un hôte PC est actif sur RNDIS (usb0 carrier=1), empêcher AutoSuspend
+    -- de couper la liaison USB quand la batterie atteint 100 % ("Full").
+    if self:isUsbDataConnected() then
+        return false
+    end
     return self:read_str_file(BAT_STATUS) == "Full"
 end
 

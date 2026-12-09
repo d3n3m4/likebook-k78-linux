@@ -34,16 +34,7 @@ EBC_W = 1872
 EBC_H = 1404
 
 BASE_DIR = Path(__file__).resolve().parent
-_ENV_ENC = os.environ.get("K78_ENC_SO")
-ENC_SO = (
-    Path(_ENV_ENC)
-    if _ENV_ENC
-    else (
-        BASE_DIR.parent / "bin" / "libk78enc_x64.so"
-        if (BASE_DIR.parent / "bin" / "libk78enc_x64.so").exists()
-        else BASE_DIR / "bin" / "libk78enc_x64.so"
-    )
-)
+ENC_SO = BASE_DIR / "bin" / "libk78enc_x64.so"
 CACHE_DIR = Path.home() / ".cache" / "k78-screen"
 TOKEN_FILE = CACHE_DIR / "restore_token"
 
@@ -52,10 +43,6 @@ ORIENT_NAMES = {2: "Paysage (USB-G)", 1: "Paysage (USB-D)", 0: "Portrait"}
 
 
 def load_encoder():
-    if not ENC_SO.is_file():
-        raise FileNotFoundError(
-            f"{ENC_SO} not found — run `make host` at the repository root first."
-        )
     lib = ctypes.CDLL(str(ENC_SO))
     lib.k78_encode_frame.restype = ctypes.c_size_t
     lib.k78_encode_frame.argtypes = [
@@ -196,6 +183,9 @@ class K78DisplayStreamer:
         self.pkt_out = (ctypes.c_ubyte * 1400000)()
 
         self.lock = threading.Lock()
+        self.frame_ev = threading.Event()
+        self.on_quit = None
+        self._cmd_buf = bytearray()
         self.sock = None
         self.running = True
         self.force_full = True
@@ -246,18 +236,26 @@ class K78DisplayStreamer:
 
     def _on_sample(self, sink):
         sample = sink.emit("pull-sample")
-        if not sample:
+        if not sample or self.sock is None:
             return Gst.FlowReturn.OK
         buf = sample.get_buffer()
         ok, mapinfo = buf.map(Gst.MapFlags.READ)
         if not ok:
             return Gst.FlowReturn.OK
         try:
-            if mapinfo.size == EBC_W * EBC_H:
+            w, h = self.target_dims()
+            if mapinfo.size == w * h:
                 data = bytes(mapinfo.data)
-                with self.lock:
-                    self.latest_gray = data
-                    self.latest_seq += 1
+            elif mapinfo.size > w * h and h > 0 and (mapinfo.size % h) == 0:
+                stride = mapinfo.size // h
+                mv = memoryview(mapinfo.data)
+                data = b"".join(bytes(mv[r * stride : r * stride + w]) for r in range(h))
+            else:
+                return Gst.FlowReturn.OK
+            with self.lock:
+                self.latest_gray = data
+                self.latest_seq += 1
+            self.frame_ev.set()
         finally:
             buf.unmap(mapinfo)
         return Gst.FlowReturn.OK
@@ -273,6 +271,7 @@ class K78DisplayStreamer:
             return False
 
     def _drop_sock(self):
+        self._cmd_buf.clear()
         if self.sock:
             try:
                 self.sock.close()
@@ -291,21 +290,28 @@ class K78DisplayStreamer:
             if not data:
                 self._drop_sock()
                 return
+            self._cmd_buf += data
             # 4-byte control commands from Likebook: b'C', cmd, val, 0
             i = 0
-            while i + 4 <= len(data):
-                if data[i] == 0x43:  # 'C'
-                    cmd = chr(data[i + 1])
-                    val = data[i + 2]
-                    self.apply_cmd(cmd, val)
-                    i += 4
-                else:
+            n = len(self._cmd_buf)
+            while i < n:
+                if self._cmd_buf[i] != 0x43:
                     i += 1
+                    continue
+                if i + 4 > n:
+                    break
+                cmd = chr(self._cmd_buf[i + 1])
+                val = self._cmd_buf[i + 2]
+                self.apply_cmd(cmd, val)
+                i += 4
+            if i > 0:
+                del self._cmd_buf[:i]
         except OSError:
             self._drop_sock()
 
     def apply_cmd(self, cmd: str, val: int):
         changed_orient = False
+        quit_req = False
         with self.lock:
             if cmd == "M" and val in (0, 1, 2):
                 self.mode = val
@@ -325,8 +331,12 @@ class K78DisplayStreamer:
                 self.force_flash = bool(val)
             elif cmd == "Q":
                 self.running = False
+                quit_req = True
+        self.frame_ev.set()
         if changed_orient:
             GLib.idle_add(self.update_caps)
+        if quit_req and self.on_quit:
+            GLib.idle_add(self.on_quit)
 
     def _has_usb_subnet(self):
         if self.host != "192.168.7.2":
@@ -405,7 +415,8 @@ class K78DisplayStreamer:
             )
 
             if not force_full and not do_auto_hq and seq == self.sent_seq:
-                time.sleep(0.008)
+                self.frame_ev.clear()
+                self.frame_ev.wait(0.04)
                 continue
 
             if not force_full and not do_auto_hq and (now - last_send_t) < min_dt:
@@ -568,9 +579,11 @@ def main():
     streamer.build_pipeline(pw_fd, node_id)
 
     mainloop = GLib.MainLoop()
+    streamer.on_quit = mainloop.quit
 
     def on_sig(_s, _f):
         streamer.running = False
+        streamer.frame_ev.set()
         GLib.idle_add(mainloop.quit)
 
     signal.signal(signal.SIGINT, on_sig)

@@ -1,0 +1,127 @@
+#!/bin/sh
+# Pont SSH (Dropbear dbclient + Tailscale nc) pour piloter tmux depuis KOReader.
+# Configuration persistante : /data/k78_tmux.cfg (HOST, USER, PORT, PROXY=auto|ts|direct)
+# Clé SSH dédiée K78W : /data/ssh/id_k78_dropbear (générée automatiquement si absente).
+set -eu
+
+export HOME=/data
+CFG=/data/k78_tmux.cfg
+KEY=/data/ssh/id_k78_dropbear
+TS_SOCK=/run/tailscale/tailscaled.sock
+
+HOST=""
+USER=""
+PORT="22"
+PROXY="auto"
+
+if [ -f "$CFG" ]; then
+    while IFS='=' read -r k v; do
+        case "$k" in
+            HOST)  HOST="$v" ;;
+            USER)  USER="$v" ;;
+            PORT)  [ -n "$v" ] && PORT="$v" ;;
+            PROXY) [ -n "$v" ] && PROXY="$v" ;;
+        esac
+    done < "$CFG"
+fi
+
+ensure_key() {
+    mkdir -p /data/ssh /data/.ssh
+    chmod 700 /data/ssh /data/.ssh 2>/dev/null || true
+    if [ ! -f "$KEY" ]; then
+        /usr/bin/dropbearkey -t ed25519 -f "$KEY" >/dev/null 2>&1
+        chmod 600 "$KEY"
+    fi
+}
+
+sq() {
+    printf '%s' "$1" | sed "s/'/'\\\\''/g"
+}
+
+run_ssh() {
+    [ -n "$HOST" ] && [ -n "$USER" ] || {
+        echo "CONFIG_MISSING: définis HOST et USER dans $CFG (ou via ⚙)" >&2
+        exit 2
+    }
+    ensure_key
+    use_ts=0
+    if [ "$PROXY" = "ts" ]; then
+        use_ts=1
+    elif [ "$PROXY" = "auto" ]; then
+        case "$HOST" in
+            100.*)
+                ip link show tailscale0 >/dev/null 2>&1 || use_ts=1
+                ;;
+        esac
+    fi
+
+    if [ "$use_ts" -eq 1 ]; then
+        if [ ! -S "$TS_SOCK" ]; then
+            echo "TAILSCALE_OFF: démarre Tailscale (k78-tailscale start && k78-tailscale up)" >&2
+            exit 3
+        fi
+        timeout 15 /usr/bin/dbclient -y -i "$KEY" -p "$PORT" -K 15 -W 65536 \
+            -J "/usr/local/bin/tailscale --socket=$TS_SOCK nc $HOST $PORT" \
+            "$USER@$HOST" "$1"
+    else
+        timeout 12 /usr/bin/dbclient -y -i "$KEY" -p "$PORT" -K 15 -W 65536 \
+            "$USER@$HOST" "$1"
+    fi
+}
+
+case "${1:-}" in
+    pubkey)
+        ensure_key
+        /usr/bin/dropbearkey -y -f "$KEY" 2>/dev/null | grep '^ssh-' | sed 's/ [^ ]*$/ likebook-k78w/'
+        ;;
+    test)
+        run_ssh "tmux display-message -p '#{host}' 2>/dev/null || hostname"
+        ;;
+    list)
+        run_ssh "tmux list-sessions -F '#{session_attached}	#{session_activity}	#{session_name}	#{pane_title}' 2>/dev/null | sort -t '	' -k1,1rn -k2,2rn"
+        ;;
+    capture)
+        sess="${2:?session manquante}"
+        lines="${3:-180}"
+        case "$lines" in *[!0-9]*) lines=180 ;; esac
+        es=$(sq "$sess")
+        run_ssh "tmux capture-pane -t '=$es' -p -J -S -$lines"
+        ;;
+    send-text)
+        sess="${2:?session manquante}"
+        es=$(sq "$sess")
+        run_ssh "tmux load-buffer - && tmux paste-buffer -t '=$es' -d && tmux send-keys -t '=$es' Enter"
+        ;;
+    send-raw)
+        sess="${2:?session manquante}"
+        es=$(sq "$sess")
+        run_ssh "tmux load-buffer - && tmux paste-buffer -t '=$es' -d"
+        ;;
+    send-key)
+        sess="${2:?session manquante}"
+        key="${3:?touche manquante}"
+        case "$key" in
+            Enter|Escape|C-c|Tab|BTab|Up|Down|Left|Right|BSpace|C-d|C-u|Space|y|n) ;;
+            *) echo "Touche refusée: $key" >&2; exit 4 ;;
+        esac
+        es=$(sq "$sess")
+        run_ssh "tmux send-keys -t '=$es' '$key'"
+        ;;
+    new)
+        tool="${2:-claude}"
+        case "$tool" in
+            claude)
+                run_ssh "s=k78-claude-\$(date +%H%M%S); tmux new-session -d -s \"\$s\" -c \"\$HOME\" \"claude; exec bash -i\" && printf '%s\n' \"\$s\""
+                ;;
+            agy)
+                run_ssh "s=k78-agy-\$(date +%H%M%S); tmux new-session -d -s \"\$s\" -c \"\$HOME\" \"\$HOME/bin/agy; exec bash -i\" && printf '%s\n' \"\$s\""
+                ;;
+            *)
+                echo "Outil inconnu: $tool" >&2; exit 4 ;;
+        esac
+        ;;
+    *)
+        echo "Usage: k78-tmux-ssh {pubkey|test|list|capture|send-text|send-raw|send-key|new}" >&2
+        exit 1
+        ;;
+esac

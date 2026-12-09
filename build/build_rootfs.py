@@ -71,65 +71,21 @@ for r in /sys/class/rfkill/rfkill*; do
     [ -r "$r/type" ] && [ "$(cat "$r/type")" = "bluetooth" ] && echo 0 > "$r/state" 2>/dev/null || true
 done
 
-# 4. Pre-configure bcmdhd Wi-Fi firmware paths (stays DOWN until requested)
-echo "/lib/firmware/fw_bcm43436b0.bin" > /sys/module/bcmdhd/parameters/firmware_path 2>/dev/null || true
-echo "/lib/firmware/nvram_ap6236.txt"  > /sys/module/bcmdhd/parameters/nvram_path 2>/dev/null || true
-
-# 5. USB Gadget RNDIS (192.168.7.2/24) + dnsmasq DHCP + Dropbear SSH
-G=/config/usb_gadget/g1
-if [ ! -d "$G" ] || [ -z "$(cat "$G/UDC" 2>/dev/null)" ]; then
-    mkdir -p "$G"
-    echo 0x2207 > "$G/idVendor"
-    echo 0x0003 > "$G/idProduct"
-    echo 0x0310 > "$G/bcdDevice"
-    echo 0x0200 > "$G/bcdUSB"
-    mkdir -p "$G/strings/0x409"
-    echo "K78W-LINUX" > "$G/strings/0x409/serialnumber"
-    echo "Boyue" > "$G/strings/0x409/manufacturer"
-    echo "Likebook-K78W-Linux" > "$G/strings/0x409/product"
-    mkdir -p "$G/functions/rndis.gs4"
-    [ -e "$G/functions/rndis.gs4/dev_addr" ] && echo "02:78:00:00:00:02" > "$G/functions/rndis.gs4/dev_addr" 2>/dev/null || true
-    [ -e "$G/functions/rndis.gs4/host_addr" ] && echo "02:78:00:00:00:01" > "$G/functions/rndis.gs4/host_addr" 2>/dev/null || true
-    mkdir -p "$G/configs/b.1/strings/0x409"
-    echo "rndis" > "$G/configs/b.1/strings/0x409/configuration"
-    echo 500 > "$G/configs/b.1/MaxPower"
-    [ -e "$G/configs/b.1/f1" ] || ln -s "$G/functions/rndis.gs4" "$G/configs/b.1/f1"
-    UDC=$(ls /sys/class/udc 2>/dev/null | head -n1)
-    [ -n "$UDC" ] && echo "$UDC" > "$G/UDC" 2>/dev/null || true
-fi
-
-USB_IF=""
-for i in 1 2 3 4 5; do
-    [ -r "$G/functions/rndis.gs4/ifname" ] && USB_IF=$(cat "$G/functions/rndis.gs4/ifname" 2>/dev/null)
-    if [ -z "$USB_IF" ]; then
-        for n in /sys/class/net/*; do
-            b=$(basename "$n")
-            case "$b" in usb*|rndis*) USB_IF="$b"; break ;; esac
-        done
+# 4. Pre-configure bcmdhd Wi-Fi firmware paths (auto-detect AP6236 vs AP6255; stays DOWN until requested)
+FW="/lib/firmware/fw_bcm43436b0.bin"
+NV="/lib/firmware/nvram_ap6236.txt"
+for d in /sys/bus/sdio/devices/*/device; do
+    if [ -r "$d" ] && [ "$(cat "$d" 2>/dev/null)" = "0xa9bf" ]; then
+        FW="/lib/firmware/fw_bcm43455c0_ag.bin"
+        NV="/lib/firmware/nvram_ap6255.txt"
+        break
     fi
-    [ -n "$USB_IF" ] && break
-    sleep 1
 done
-echo "USB_IF=$USB_IF"
-if [ -n "$USB_IF" ]; then
-    ip addr flush dev "$USB_IF" 2>/dev/null || true
-    ip addr add 192.168.7.2/24 dev "$USB_IF" 2>/dev/null || true
-    ip link set "$USB_IF" up 2>/dev/null || true
-    /usr/sbin/dnsmasq \
-        --conf-file=/dev/null \
-        --user=root \
-        --interface="$USB_IF" \
-        --except-interface=lo \
-        --bind-interfaces \
-        --port=0 \
-        --dhcp-range=192.168.7.10,192.168.7.20,255.255.255.0,12h \
-        --dhcp-option=3 \
-        --dhcp-option=6 \
-        --dhcp-leasefile=/tmp/dnsmasq.leases \
-        --pid-file=/run/dnsmasq.pid \
-        --log-facility=/tmp/dnsmasq.log \
-        && echo "dnsmasq OK" || echo "dnsmasq failed"
-fi
+echo "$FW" > /sys/module/bcmdhd/parameters/firmware_path 2>/dev/null || true
+echo "$NV" > /sys/module/bcmdhd/parameters/nvram_path 2>/dev/null || true
+
+# 5. USB Gadget (RNDIS default, or MIDI / Combo from /etc/k78/usb.mode) + Dropbear SSH
+/usr/local/bin/k78-usb-reset || true
 
 # Persistent Dropbear SSH host key on /etc/dropbear
 mkdir -p /etc/dropbear
@@ -166,7 +122,7 @@ fi
         fi
         echo "=== Launching KOReader ==="
         cd /opt/koreader
-        HOME=/data KOREADER_DIR=/opt/koreader LD_LIBRARY_PATH=/opt/koreader/libs:/lib/aarch64-linux-gnu ./luajit ./reader.lua /data/books >>/tmp/koreader.log 2>&1
+        HOME=/data KO_DONT_GRAB_INPUT=1 KOREADER_DIR=/opt/koreader LD_LIBRARY_PATH=/opt/koreader/libs:/lib/aarch64-linux-gnu ./luajit ./reader.lua /data/books >>/tmp/koreader.log 2>&1
         rc=$?
         echo "KOReader exited rc=$rc"
         if [ "$rc" -eq 85 ]; then
@@ -328,6 +284,13 @@ def extract_tar_clean(tf_path: Path, dest: Path) -> None:
                 if target.exists() or target.is_symlink():
                     target.unlink()
                 os.symlink(m.linkname, target)
+            elif m.islnk():
+                link_src = dest / m.linkname.lstrip("./")
+                if link_src.exists():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    if target.exists() or target.is_symlink():
+                        target.unlink()
+                    shutil.copy2(link_src, target)
             elif m.isfile():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if target.exists() or target.is_symlink():
@@ -458,12 +421,6 @@ def main() -> None:
             (root / "usr/local/bin").mkdir(parents=True, exist_ok=True)
             shutil.copy2(usb_reset, root / "usr/local/bin/k78-usb-reset")
             os.chmod(root / "usr/local/bin/k78-usb-reset", 0o755)
-        if (K78_KO / "apps").exists():
-            (root / "data/apps").mkdir(parents=True, exist_ok=True)
-            for af in (K78_KO / "apps").iterdir():
-                if af.is_file():
-                    shutil.copy2(af, root / "data/apps" / af.name)
-                    os.chmod(root / "data/apps" / af.name, 0o755 if af.suffix == ".sh" else 0o644)
 
         (root / "usr/local/bin").mkdir(parents=True, exist_ok=True)
         with tarfile.open(DL / "syncthing-linux-arm64-v2.1.7.tar.gz", "r:gz") as st:
@@ -543,13 +500,21 @@ def main() -> None:
             ko_set.unlink()
         os.symlink("/data/koreader-settings", ko_set)
 
+        # Install built-in K78W custom apps into /opt/koreader/apps (never shadowed by /data mount!)
+        if (K78_KO / "apps").exists():
+            (ko / "apps").mkdir(parents=True, exist_ok=True)
+            for af in sorted((K78_KO / "apps").iterdir()):
+                if af.is_file():
+                    shutil.copy2(af, ko / "apps" / af.name)
+                    os.chmod(ko / "apps" / af.name, 0o755 if af.suffix == ".sh" else 0o644)
+
         # Install user's ink-away.koplugin
         if INK_AWAY.is_dir():
             shutil.copytree(INK_AWAY, ko / "plugins/ink-away.koplugin", dirs_exist_ok=True)
 
         # 6. Accounts, SSH key, hostname, /sbin/init, CLI helpers
         print("6. Configuring accounts, SSH, /sbin/init, and K78W CLI helpers...")
-        pw_hash = subprocess.check_output(["openssl", "passwd", "-6", "k78"], text=True).strip()
+        pw_hash = subprocess.check_output(["openssl", "passwd", "-6", "-salt", "k78linux", "k78"], text=True).strip()
         shadow_p = root / "etc/shadow"
         new_shadow = []
         for line in shadow_p.read_text(encoding="utf-8").splitlines():

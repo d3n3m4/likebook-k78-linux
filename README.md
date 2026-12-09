@@ -27,12 +27,12 @@ There is **zero Android userspace, zero ART/Dalvik JVM, zero SurfaceFlinger, and
 
 Because the K78W runs a real ARM64 Linux kernel + userspace with direct `/dev/ebc` 85 Hz E-Ink, Wacom EMR, USB RNDIS, and ALSA access, it becomes far more than an e-reader:
 
-1. **A Bare-Metal ARM64 Linux Handheld (`RK3368`, 8× Cortex-A53, 2 GB RAM):** Full Alpine Linux environment with Dropbear SSH (`192.168.7.2` over USB RNDIS or Wi-Fi), Syncthing, freestanding `-nostdlib` AArch64 binaries, and reverse-engineered `/dev/ebc` 85 Hz graphics.
-2. **Native Linux KOReader (Optional Default Shell):** Hardware-accelerated `/dev/ebc` framebuffer driver, 85 Hz A2-Waterfall pen responsiveness, dual cold/warm frontlight control, and true suspend-to-RAM.
+1. **A Bare-Metal ARM64 Linux Handheld (`RK3368`, 8× Cortex-A53, 2 GB RAM):** Full Alpine Linux environment with Dropbear SSH (`192.168.7.2` over USB RNDIS or Wi-Fi), **Tailscale VPN** (`k78-tailscale`), **remote `tmux` terminal** (`10_remux_tmux.lua` + `k78-tmux-ssh` over LAN/USB/Tailscale), Syncthing, freestanding `-nostdlib` AArch64 binaries, and reverse-engineered `/dev/ebc` 85 Hz graphics.
+2. **Native Linux KOReader (Optional Default Shell):** Hardware-accelerated `/dev/ebc` framebuffer driver, 85 Hz A2-Waterfall pen responsiveness, dual cold/warm frontlight control, built-in **Web/PWA remote** (`remote.lua` on port `8780`), and true suspend-to-RAM.
 3. **K78-SCREEN — 85 Hz Mini-Cintiq / 2nd E-Ink Linux Monitor:** Native Wayland/PipeWire ScreenCast + sub-1.2 ms `x86_64` Bayer/Text/HQ XOR-delta encoder + simultaneous 120 Hz Wacom stylus return over USB RNDIS (`< 1 ms`) or Wi-Fi.
 4. **K78-TABLET — Native Linux Wacom Graphics Tablet + Trackpad + E-Ink ExpressKeys (`uinput`):** Freestanding 5 KB AArch64 daemon streaming 4096-level pressure, tilt X/Y, hover, eraser, trackpad, and customizable E-Ink ExpressKeys over outbound USB TCP (zero firewall rules).
 5. **K78-BOARD — 85 Hz Infinite Vector Whiteboard:** Wacom pen draws (pressure + calligraphic tilt, shapes, eraser), finger pans cleanly with zero accidental marks, exports cropped **vector SVG**.
-6. **K78-UPIC — Standalone Polyphonic Xenakis UPIC / GENDYN Graphic Synthesizer:** Freestanding AArch64 `-nostdlib` ALSA audio engine driving the Wolfson WM8904 48 kHz DAC directly — draw sound arcs and waveforms with the Wacom stylus, play the contactless hover Theremin on E-Ink, and export 48 kHz WAV.
+6. **K78-UPIC & Wave Synth + USB-MIDI Controller:** Freestanding AArch64 `-nostdlib` polyphonic **Xenakis UPIC / GENDYN** & **Dual-Wavetable** synthesizers driving the Wolfson WM8904 48 kHz DAC directly (draw sound arcs with Wacom pressure + contactless hover Theremin + 48 kHz WAV export), plus an **85 Hz class-compliant USB-MIDI (`f_midi`) / WebSocket Polyphonic Sequencer & 4ths Pad Controller** (`09_sidecar_rytm.lua`).
 7. **Stock Android Companion — Boyue `.note` → PDF `/Ink` Converter:** Standalone Python tool for users still on stock Android (no root required).
 
 ---
@@ -61,7 +61,9 @@ Because the K78W runs a real ARM64 Linux kernel + userspace with direct `/dev/eb
 │   ├── build_boot_linux_stage2.py # Stage-2 switch_root image with automatic USB/SSH rescue fallback
 │   ├── build_rootfs.py         # Persistent Alpine ARM64 + glibc + KOReader + Syncthing rootfs builder
 │   ├── write_sd_boot.sh        # Non-destructive Rockchip SDCard Boot writer (LBA 64 magic + verify)
-│   └── k78-usb-reset           # Clean dwc_otg USB RNDIS gadget + dnsmasq reset helper
+│   ├── k78-usb-reset           # Clean dwc_otg USB RNDIS / USB-MIDI (f_midi) gadget switcher
+│   ├── k78-tailscale           # Userspace Tailscale VPN daemon wrapper for Alpine K78W
+│   └── k78-tmux-ssh            # Dropbear SSH / Tailscale nc bridge for remote tmux control
 ├── src/                        # Freestanding AArch64 (-nostdlib) device daemons/NEON libs & host encoder
 │   ├── k78_ebc_banner.c        # Freestanding AArch64 /dev/ebc boot/rescue splash banner
 │   ├── k78_ebc_neon.c          # AArch64 NEON 8-bit -> 5-bit even EBC converter (libk78ebc.so)
@@ -77,8 +79,8 @@ Because the K78W runs a real ARM64 Linux kernel + userspace with direct `/dev/eb
 ├── koreader/                   # Optional native Linux KOReader shell, /dev/ebc FFI driver & built-in apps
 │   ├── ffi/                    # Reverse-engineered /dev/ebc FFI definitions & 85 Hz framebuffer
 │   ├── frontend/device/likebook/ # Native KOReader K78W device & dual-frontlight powerd drivers
-│   ├── plugins/k78tools.koplugin/ # Quick toolbar: E-Ink mode, frontlight, Wi-Fi, Syncthing, Apps, Sleep
-│   └── apps/                   # 03_xenakis_upic, 05_tablette_pc, 06_ecran_eink, 07_tableau_blanc
+│   ├── plugins/k78tools.koplugin/ # Quick toolbar (Favorites, E-Ink, Light, Wi-Fi/USB-MIDI, Apps) + Web/PWA remote
+│   └── apps/                   # 03_xenakis_upic, 04_wave_synth, 05_tablette_pc, 06_ecran_eink, 07_tableau_blanc, 09_sidecar_rytm, 10_remux_tmux
 ├── tools/boyue_notes/          # Standalone Boyue stock .note -> PDF /Ink converter
 └── docs/
     ├── 01-hardware-and-ebc.md  # RK3368 hardware map, /dev/ebc ioctls, 85 Hz Waterfall & deadlock modes

@@ -766,11 +766,15 @@ function K78UPIC:onStylusSlot(slot)
         return false
     end
 
-    local rot = Screen:getTouchRotation()
-    local W, H = Screen:getWidth(), Screen:getHeight()
-    if rot == 1 then x, y = y, H - x
-    elseif rot == 2 then x, y = W - x, H - y
-    elseif rot == 3 then x, y = W - y, x end
+    if Device.translateStylusXY then
+        x, y = Device:translateStylusXY(x, y)
+    else
+        local rot = Screen:getTouchRotation()
+        local W, H = Screen:getWidth(), Screen:getHeight()
+        if rot == 1 then x, y = W - y, x
+        elseif rot == 2 then x, y = W - x, H - y
+        elseif rot == 3 then x, y = y, H - x end
+    end
 
     -- Pen lift (slot.id == -1) or hover (slot.id == nil)
     if not slot.id or slot.id == -1 then
@@ -935,12 +939,13 @@ function K78UPIC:paintTo(bb, ox, oy)
     end
 end
 
-function K78UPIC:onClose()
-    if self.closed then return true end
+function K78UPIC:_cleanup()
+    if self.closed then return end
     self.closed = true
     UIManager:unschedule(self._tick_cb)
     UIManager:unschedule(self._hover_wd)
     Device.input:registerStylusCallback(self._prev_stylus_cb)
+    if Screen._setWaterfall then Screen:_setWaterfall(false) end
     if self.shm then
         self.shm.live_on = 0
         self.shm.playing = 0
@@ -949,6 +954,23 @@ function K78UPIC:onClose()
         C.close(self.shm_fd)
         self.shm = nil
     end
+end
+
+function K78UPIC:onSuspend()
+    if self.shm then
+        self.shm.live_on = 0
+        self.shm.playing = 0
+    end
+    if Screen._setWaterfall then Screen:_setWaterfall(false) end
+end
+
+function K78UPIC:onCloseWidget()
+    self:_cleanup()
+end
+
+function K78UPIC:onClose()
+    if self.closed then return true end
+    self:_cleanup()
     UIManager:close(self)
     UIManager:setDirty("all", "full")
     return true
